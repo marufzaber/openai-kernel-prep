@@ -6,9 +6,9 @@
 - **The loop:** recruiter → technical screen(s) → 4–6 hours of final interviews over 1–2 days, virtual by default. Formats vary by team, so confirm this team's loop with the recruiter.
 - **Coding rounds are practical builds, not puzzles.** One problem grows through about four gates; clearing roughly two passes. A working first version early beats an elegant one late. OpenAI says it grades "well-designed solutions, high-quality code, optimal performance, and good test coverage."
 - **AI tools depend on the round.** Some allow them, most don't. A beta "agentic" round (60 minutes in an unfamiliar codebase, AI allowed) exists. Practise both modes.
-- **Your strengths:** the KVM ioctl boundary, memory-heavy work (dirty tracking, migration downtime), latency, fleet debugging, isolation.
+- **Your strengths:** the KVM ioctl boundary seen from user space (`KVM_RUN`, guest memory, virtio, ioeventfd/irqfd), your Local SSD live-migration project (Chapter 15), latency, debugging across the kernel/user boundary, isolation.
 - **Your gaps:** what happens *inside* the kernel, arm64, drivers, power, upstream patches, C under a timer. The plan spends its hours here.
-- **Every weekday:** about 1 hour of C coding plus 1.5 hours of one chapter. Weekends: mocks, design prompts, the project deck.
+- **Every weekday:** about 1 hour of C coding plus 1.5 hours of one chapter. Read each chapter's OS concepts first and its Linux details second; say the concept answer before the Linux one in interviews too. Weekends: mocks, design prompts, the project deck.
 - **Never cut:** daily coding, Chapters 1–2, the project deck, and two mocks with another person.
 
 ## The two roles
@@ -52,7 +52,7 @@ flowchart LR
 | P0 | Memory management | 1 | Translation and the TLB, the fault path, reclaim, PSI, zram, OOM, cgroups, THP, pinning, userfaultfd |
 | P0 | Concurrency and lifetimes | 2 | Contexts, choosing a lock, RCU, refcounted lookups, arm64 memory ordering |
 | P0 | Kernel/user interfaces | 3 | System call path, `copy_from_user`, ioctl ABI rules, shared rings, eventfd |
-| P0 | KVM and Arm | 4 | `KVM_RUN`, two-stage translation, dirty tracking, VHE/nVHE, pKVM |
+| P0 | KVM and Arm | 4 | `KVM_RUN`, two-stage translation, VHE/nVHE, pKVM |
 | P0 | Coding | 11, 13, 16 | The reported OpenAI problems and the kernel-flavoured builds |
 | P0 | Code review | 14 (Group D) | Sleep in atomic, double fetch, refcount races, probe order, barriers, teardown |
 | P0 (OS) / P1 (Kernel) | Storage | 17 | `write()` path, `fsync`, atomic replace, journaling, flash wear |
@@ -104,7 +104,7 @@ For mocks, ask a kernel-savvy colleague outside your org, or use a paid service.
 
 - **C is rusty under a timer** (likely): coding every weekday from day 1, with sanitizers on.
 - **"What does the kernel do here?" exposes the user-space gap** (likely): learn the code paths in Chapters 1–4, and say plainly what you've touched versus what you've read.
-- **Device design feels foreign**: do the Chapter 12 prompts timed; reuse lifecycle and migration thinking.
+- **Device design feels foreign**: do the Chapter 12 prompts timed; reuse VM lifecycle thinking (create, pause, resume, snapshot map onto boot, suspend and update).
 - **The loop differs from this plan**: re-plan the day after the recruiter call.
 - **Sleep debt with a newborn**: protect the weekend blocks. Missing one weekday is fine; two in a row isn't.
 

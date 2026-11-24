@@ -12,18 +12,18 @@
 - Write the tests as you go (the empty case, one element, the edge the prompt hints at). Interviewers grade "good test coverage".
 - After each gate, say the complexity and the failure behaviour, unprompted.
 
-**The problems, and the trick to remember for each:**
+**The problems, the OS idea behind each (in brackets), and the trick to remember:**
 
-- **13.1 Time-based KV store:** per key, a sorted map from timestamp to value. `get(k, t)` is `upper_bound(t)`, then step back one.
-- **13.2 Serialize a KV store:** length-prefix every string (`3:abc`). Nothing needs escaping; bounds-check every length, because the input is untrusted.
-- **13.3 Resumable iterator:** the state is exactly what's needed to find the next element, e.g. `(row, column)`. Skip empty rows inside `next()`, so any saved state stays valid.
-- **13.4 Spreadsheet:** a dependency graph. To set a cell, collect the cell and everything downstream of it; if a new reference is in that set, it's a cycle. Otherwise recompute that set in topological order.
-- **13.5 Expiring GPU credits:** a min-heap by expiry. Expire lazily before each call; spend from the soonest-expiring grant.
-- **13.6 `cd` with symlinks:** normalize with a stack, then replace the longest linked prefix again and again. Stop on a repeated path or after 40 links.
-- **13.7 In-memory database:** filter with all conditions, then one `stable_sort` with a comparator that walks the order-by list.
-- **13.8 Multithreaded crawler:** a queue and a visited set under one mutex. Finished = queue empty **and** no worker mid-fetch.
-- **13.9 Count nodes in a tree of machines:** the request goes down, sums come up. Each node counts the replies it's still waiting for.
-- **13.10 Bits and addresses (C):** reverse bits with five mask-and-swap steps; CIDR is `(ip & mask) == (net & mask)` with `/0` special-cased.
+- **13.1 Time-based KV store** (versioned data, like snapshots): per key, a sorted map from timestamp to value. `get(k, t)` is `upper_bound(t)`, then step back one.
+- **13.2 Serialize a KV store** (parsing input across a trust boundary): length-prefix every string (`3:abc`). Nothing needs escaping; bounds-check every length, because the input is untrusted.
+- **13.3 Resumable iterator** (a cursor that survives between calls, like reading a directory in chunks): the state is exactly what's needed to find the next element, e.g. `(row, column)`. Skip empty rows inside `next()`, so any saved state stays valid.
+- **13.4 Spreadsheet** (dependency ordering, like an init system starting services): a dependency graph. To set a cell, collect the cell and everything downstream of it; if a new reference is in that set, it's a cycle. Otherwise recompute that set in topological order.
+- **13.5 Expiring GPU credits** (resource quotas and deadline-ordered timers): a min-heap by expiry. Expire lazily before each call; spend from the soonest-expiring grant.
+- **13.6 `cd` with symlinks** (path name resolution): normalize with a stack, then replace the longest linked prefix again and again. Stop on a repeated path or after 40 links.
+- **13.7 In-memory database** (an interface that grows without breaking old callers): filter with all conditions, then one `stable_sort` with a comparator that walks the order-by list.
+- **13.8 Multithreaded crawler** (a worker pool and knowing when it's drained): a queue and a visited set under one mutex. Finished = queue empty **and** no worker mid-fetch.
+- **13.9 Count nodes in a tree of machines** (aggregating up a tree): the request goes down, sums come up. Each node counts the replies it's still waiting for.
+- **13.10 Bits and addresses (C)** (register fields, network masks, noisy inputs): reverse bits with five mask-and-swap steps; CIDR is `(ip & mask) == (net & mask)` with `/0` special-cased.
 - **Dependency version check:** the eighth problem on the 2026 list of recurring questions; it's in section 16.5.
 
 Solutions 13.1–13.9 are C++17, because these problems are string- and map-heavy. Ask the recruiter which languages the team accepts. The LRU cache, bounded blocking queue and malloc questions are in Chapter 11.
@@ -31,6 +31,8 @@ Solutions 13.1–13.9 are C++17, because these problems are string- and map-heav
 ## 13.1 Time-based key-value store
 
 **Prompt and gates.** (1) `set(key, value, timestamp)` and `get(key, timestamp)`, which returns the value that was current at that time; (2) make it thread-safe and compare locking strategies; (3) use real clock time; (4) handle a `get` for a future timestamp.
+
+**The OS idea.** Answering "what was the value at time *t*?" is **versioning**: keep old values instead of overwriting them. Databases (multi-version concurrency control) and filesystems with snapshots (Btrfs, APFS, ZFS) do this so readers see a consistent past state while writers move on. The locking follow-up is the classic OS ladder: one lock, then a reader-writer lock, then one lock per hash bucket, which is how kernels keep big hash tables scalable.
 
 **Key idea.** Keep, per key, a map from timestamp to value that's sorted by timestamp. The value current at time `t` is the last entry at or before `t`. `upper_bound(t)` finds the first entry strictly after `t`; step back one.
 
@@ -61,6 +63,8 @@ File: [`code/cpp/time_map.cpp`](../code/cpp/time_map.cpp)
 
 **Prompt and gates.** (1) `serialize` and `deserialize` for a string-to-string map whose keys and values may contain *any* bytes, including your delimiter and newlines, without a library such as JSON; (2) reject malformed input; (3) persist it to disk safely; (4) split it into fixed-size files.
 
+**The OS idea.** Every OS boundary is a parser for bytes someone else wrote: system-call structs, network packets, file formats, messages between processes. The rule is the same everywhere: the reader must not trust the writer. Length-prefixed fields are how binary protocols avoid escaping; Linux's netlink sockets, for example, carry type-length-value attributes.
+
 **Key idea.** Write each string as `<length>:<bytes>`. The reader takes the length, then copies exactly that many bytes, so it never searches the payload for a delimiter, and nothing needs escaping.
 
 ```text
@@ -70,7 +74,7 @@ File: [`code/cpp/time_map.cpp`](../code/cpp/time_map.cpp)
 
 *The colon inside `x:y` is harmless: the reader already knows it needs 3 bytes.*
 
-**Treat the input as untrusted.** Check that each length is all digits, that it can't overflow while you parse it, and that it fits in the bytes that remain. A truncated or hostile file must raise an error, never read out of bounds. If you've written a live-migration stream, it's the same problem: the destination parses bytes it didn't produce.
+**Treat the input as untrusted.** Check that each length is all digits, that it can't overflow while you parse it, and that it fits in the bytes that remain. A truncated or hostile file must raise an error, never read out of bounds. Your VMM's device emulation has the same problem: it parses virtqueue descriptors the guest wrote and can't trust.
 
 **Complexity.** Both directions are O(total bytes).
 
@@ -89,6 +93,8 @@ File: [`code/cpp/kv_serialize.cpp`](../code/cpp/kv_serialize.cpp)
 ## 13.3 Resumable iterator
 
 **Prompt and gates.** (1) An iterator with `next()`, `get_state()` and `set_state()`, so a caller can checkpoint and later resume; (2) over a list of lists; (3) over a chain of files; (4) asynchronous. The reported advice is to write the tests first.
+
+**The OS idea.** An OS often hands out a **cursor** that must stay valid between calls: reading a large directory in chunks (`readdir`/`getdents` return a position you continue from), or a `/proc` file read a page at a time. The cursor must describe what the caller has consumed, in a form that still works if nothing else is remembered. In Linux, `/proc` files are written as `seq_file` iterators (start, next, show, stop, resumed from a position) for exactly this reason.
 
 **Key idea.** The state is the smallest value that lets you find the next element: an index for a list, a `(row, column)` pair for a 2D list. The trap is empty inner lists. Skip them **inside `next()`**, in one loop, and then every state you hand out is valid, including one that points just past the end of a row.
 
@@ -109,12 +115,14 @@ File: [`code/cpp/resumable_iterator.cpp`](../code/cpp/resumable_iterator.cpp)
 - **The test that matters:** from every position, save the state, drain, restore, and check that you get the same suffix. The listing does this.
 - **No `has_next()`:** the reported interface signals exhaustion through the return value (or `StopIteration` in Python).
 - **Multi-file:** the state is (file index, the inner iterator's state). Keep the inner state opaque, so the outer iterator doesn't care what kind of iterator is inside.
-- **Async:** `next()` becomes awaitable and can prefetch the next file. The state must describe only what the caller has *consumed*, not what was prefetched. That's the same rule as resuming a paused live migration: restart from what was acknowledged, not from what was in flight.
+- **Async:** `next()` becomes awaitable and can prefetch the next file. The state must describe only what the caller has *consumed*, not what was prefetched. It's the same rule as any acknowledged protocol: resume from what was acknowledged, not from what was in flight.
 - **Lifetime:** these iterators hold a reference to the container. Built from a temporary, they dangle; say so.
 
 ## 13.4 Spreadsheet with formulas
 
 **Prompt and gates.** (1) `set_cell` and `get_cell`, where a cell holds a number or a formula such as `=A1+B2`, computed on read; (2) make reads O(1) by updating dependents on write; (3) reject circular references; (4) more operators or ranges.
+
+**The OS idea.** Anything that must happen "after the things it depends on" is a **dependency graph** processed in **topological order**: an init system starting services (systemd's `After=` and `Requires=`), `make` rebuilding targets, and drivers suspending before the devices they depend on and resuming after them (Linux "device links"). A cycle is a configuration error that must be reported, not looped on.
 
 **Key idea.** The cells form a **dependency graph**: an edge `A1 → A3` means "A3 reads A1". Keep the edges both ways: what each cell reads (`refs_`) and who reads each cell (`users_`). On `set(cell)`:
 
@@ -163,6 +171,8 @@ File: [`code/cpp/spreadsheet.cpp`](../code/cpp/spreadsheet.cpp)
 
 **Prompt and gates.** (1) `add(time, amount, expires)` grants credits for a customer, and `cost(time, amount)` deducts them if enough unexpired credit exists, all or nothing; (2) credits expire automatically; (3) events arrive out of order; (4) many customers.
 
+**The OS idea.** Two classic OS mechanisms in one problem: **resource accounting** (a balance that grants raise and use lowers, like a CPU-time quota that refills each period) and **deadline-ordered timers** (always act on whatever expires soonest, so keep them in a priority queue). Linux keeps its high-resolution timers in a sorted tree for the same reason a min-heap works here.
+
 **Key idea.** Keep the grants in a **min-heap ordered by expiry**, plus a running balance. Before any operation, pop the grants that have expired and subtract what was left in them. To spend, take from the grant that expires soonest: credit that's about to vanish is the cheapest to use, so this choice loses the customer the least.
 
 ![Figure 13.3: spending from the grant that expires soonest](../figures/fig-13-3-credits-timeline.svg)
@@ -189,6 +199,8 @@ File: [`code/cpp/credits.cpp`](../code/cpp/credits.cpp)
 ## 13.6 `cd` with symbolic links
 
 **Prompt and gates.** (1) `cd(current, target)` returns the new absolute path, handling `.`, `..`, absolute targets and repeated slashes, with going above `/` an error; (2) `~` means the home directory; (3) a table of symbolic links, where the longest matching link wins and links chain; (4) a link cycle is an error.
+
+**The OS idea.** **Path name resolution**: turning `/a/b/../c` into one file. The OS walks one component at a time, handles `.` and `..`, and follows symbolic links, with a hop limit so a link cycle can't hang the kernel. This problem is a simplified version of that walk.
 
 **Key idea.** Three small functions:
 
@@ -228,6 +240,8 @@ File: [`code/cpp/cd_symlinks.cpp`](../code/cpp/cd_symlinks.cpp)
 
 **Prompt and gates.** (1) Create a table from column names and insert rows; (2) `select` with conditions, ANDed together, using `=`, `<` and `>`; (3) order by one column; (4) order by several columns, each ascending or descending. No SQL parsing, and each new gate must not break the earlier calls.
 
+**The OS idea.** The graded skill is **interface evolution**: each gate adds capability without breaking earlier callers. OS interfaces live by this rule: new system calls ship with a flags argument or a size-versioned struct (`openat2()`'s `struct open_how`) so they can grow later without changing what old calls mean (section 3.4). The filtering and sorting themselves are ordinary code.
+
 **Key idea.** A row is a map from column to value. `select` keeps the rows that pass every condition, then does one **stable sort** with a comparator that walks the order-by list: compare on the first column, and if equal, move to the next. Stability keeps insertion order among rows that tie on every key.
 
 ```text
@@ -255,6 +269,8 @@ File: [`code/cpp/memdb.cpp`](../code/cpp/memdb.cpp)
 ## 13.8 Multithreaded web crawler
 
 **Prompt and gates.** (1) Crawl from a seed URL; (2) with several threads; (3) fetch each URL at most once and survive failed fetches; (4) stop cleanly when there's nothing left, then rate-limit.
+
+**The OS idea.** A **worker pool** pulling from a shared queue, and **drain detection**: the pool is idle only when the queue is empty *and* no worker is running a job, because a running job can queue more. Every OS has this: an I/O thread pool, or Linux's workqueues, where `flush_workqueue()` (wait until every work item queued so far has finished) solves the same termination problem.
 
 **Key idea.** A shared queue and a visited set under one mutex. Mark a URL as seen when it's **queued**, not when it's fetched, so two workers can't queue it twice. The hard part is termination: the crawl is finished only when the queue is empty **and** no worker is still fetching, because a worker in flight may add more URLs.
 
@@ -290,6 +306,8 @@ File: [`code/cpp/crawler.cpp`](../code/cpp/crawler.cpp)
 ## 13.9 Count the nodes in a tree of machines
 
 **Prompt and gates.** (1) Each node is a machine that can only message its parent and children through an asynchronous `send`; implement `receive` so the root learns how many machines exist; (2) messages arrive in any order; (3) messages can be lost or nodes can die; (4) several counts at once.
+
+**The OS idea.** **Aggregation up a tree**: ask everyone, combine answers on the way back, act when the last one arrives. Large-machine kernels use it to avoid one global counter that every CPU fights over. Linux's RCU, for example, collects "this CPU has passed a quiescent state" up a tree of nodes, so the root learns when every CPU has checked in.
 
 **Key idea.** A "count" request travels down the tree; answers are summed on the way up. When a node gets the request, it remembers how many children haven't replied yet (`pending`) and starts its sum at 1 (itself). Each reply adds to the sum and decrements `pending`; at zero, the node replies to its parent. A leaf replies at once.
 
@@ -327,6 +345,8 @@ File: [`code/cpp/node_count.cpp`](../code/cpp/node_count.cpp)
 ## 13.10 Bit and address utilities (C)
 
 **Prompt and gates.** Three short questions reported for OpenAI embedded roles: (1) reverse the bits of a 32-bit integer; (2) test whether an IPv4 address falls inside a CIDR range; (3) debounce a button.
+
+**The OS idea.** Low-level code lives on bits: device registers pack fields into words, routing and firewall rules match addresses against masks, and input drivers must filter noisy hardware. Linux's `gpio-keys` driver, for example, has a configurable debounce interval for buttons.
 
 **Key ideas.**
 
@@ -380,3 +400,7 @@ File: [`code/c/bit_utils.c`](../code/c/bit_utils.c)
    <details><summary>Answer</summary><code>pending</code> never reaches zero, so the root hangs. Add request IDs, per-child timeouts and retries, and dedupe replies per request ID.</details>
 10. Why is `/0` special in the CIDR check?
     <details><summary>Answer</summary>The mask would be <code>~0u &lt;&lt; 32</code>, and shifting a 32-bit value by 32 is undefined behaviour in C. Use a mask of 0, which matches everything.</details>
+11. Name two OS mechanisms that, like the spreadsheet, process a dependency graph in topological order.
+    <details><summary>Answer</summary>An init system starting services after their dependencies (systemd's <code>After=</code>), and drivers suspending before the devices they depend on and resuming after them (device links in Linux). <code>make</code> is a third.</details>
+12. When is a worker pool truly drained, and where does an OS need that test?
+    <details><summary>Answer</summary>When the queue is empty and no worker is running a job, because a running job can queue more. Shutting down an I/O thread pool, or flushing a kernel workqueue before freeing what its work items touch.</details>

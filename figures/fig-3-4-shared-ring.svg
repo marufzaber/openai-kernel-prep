@@ -65,6 +65,6 @@
 
   <!-- notes -->
   <text x="20" y="380" font-size="14" fill="#111"><tspan font-weight="bold">Fill level:</tspan> used = head − tail = 3;  empty when head == tail;  full when head − tail == 8</text>
-  <text x="20" y="408" font-size="14" fill="#1f6fd1"><tspan font-weight="bold">Producer:</tspan> write slot[head &amp; 7], then smp_store_release(&amp;head, head + 1)</text>
-  <text x="20" y="436" font-size="14" fill="#8a5a00"><tspan font-weight="bold">Consumer:</tspan> h = smp_load_acquire(&amp;head); read slot[tail &amp; 7]; then smp_store_release(&amp;tail, tail + 1)</text>
+  <text x="20" y="408" font-size="14" fill="#1f6fd1"><tspan font-weight="bold">Producer:</tspan> write slot[head &amp; 7], then release-store head = head + 1</text>
+  <text x="20" y="436" font-size="14" fill="#8a5a00"><tspan font-weight="bold">Consumer:</tspan> acquire-load head; read slot[tail &amp; 7]; then release-store tail = tail + 1</text>
 </svg>

@@ -8,7 +8,7 @@
 
   <!-- publish line -->
   <line x1="330" y1="60" x2="330" y2="360" stroke="#1f6fd1" stroke-width="2" stroke-dasharray="6,4"/>
-  <text x="330" y="378" font-size="13" fill="#1f6fd1" text-anchor="middle">publish: rcu_assign_pointer(new)</text>
+  <text x="330" y="378" font-size="13" fill="#1f6fd1" text-anchor="middle">publish: swap pointer to new copy</text>
   <!-- end line -->
   <line x1="630" y1="60" x2="630" y2="360" stroke="#555" stroke-width="2" stroke-dasharray="6,4"/>
   <text x="630" y="396" font-size="13" fill="#333" text-anchor="middle">grace period ends: every CPU has passed a QS</text>
@@ -25,9 +25,9 @@
   <rect x="140" y="105" width="180" height="40" rx="8" fill="#ffffff" stroke="#888" stroke-width="1.5"/>
   <text x="230" y="130" font-size="14" text-anchor="middle" fill="#111">build + fill new copy</text>
   <rect x="340" y="105" width="280" height="40" rx="8" fill="#ffffff" stroke="#888" stroke-width="1.5"/>
-  <text x="480" y="130" font-size="14" text-anchor="middle" fill="#111">synchronize_rcu() sleeps</text>
+  <text x="480" y="130" font-size="14" text-anchor="middle" fill="#111">writer waits for grace period</text>
   <rect x="645" y="105" width="140" height="40" rx="8" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.5"/>
-  <text x="715" y="130" font-size="14" text-anchor="middle" fill="#111">kfree(old)</text>
+  <text x="715" y="130" font-size="14" text-anchor="middle" fill="#111">free(old)</text>
 
   <!-- CPU1 -->
   <rect x="160" y="195" width="400" height="40" rx="20" fill="#eeeeee" stroke="#777" stroke-width="1.5"/>

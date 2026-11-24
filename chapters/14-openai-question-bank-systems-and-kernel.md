@@ -4,18 +4,19 @@
 
 ## At a glance
 
-The 10 most likely to come up. If you can only drill ten, drill these.
+The 10 most likely to come up, as OS ideas first. If you can only drill ten, drill these.
 
-- **Q12. Trace a `read()`.** libc traps → kernel entry saves registers → `ksys_read()` → fd table → `struct file` → filesystem read → page cache (storage on a miss) → `copy_to_user()` → return, maybe rescheduling on the way out.
-- **Q13. Allocate 1 GB, then touch it.** `mmap` only creates a VMA; each first touch faults in a zeroed page; under pressure, reclaim, then the OOM killer. Same as guest RAM in your VMM.
-- **Q16. Why can't you sleep holding a spinlock?** Other CPUs spin on it until you wake, and with preemption or interrupts off you may never be scheduled again: deadlock.
-- **Q1. What may an interrupt handler do?** Acknowledge the device and defer work. It can't sleep, take a mutex, or touch user memory.
-- **Q5. Which primitive protects shared state?** No sharing if possible → atomic → spinlock (IRQ or tiny section) → mutex (holder may sleep) → RCU (read-mostly pointers).
-- **Q17 + D2. A bad user pointer reaches a syscall.** `copy_from_user()` checks the range and turns a fault into `-EFAULT`. Copy user data once, validate the copy, use only the copy (no double fetch).
-- **Q27. What happens on `fsync()` in ext4?** Data blocks first (ordered mode), then the jbd2 commit with a cache flush + FUA, then return.
-- **Q42. The device hangs after about three days.** Lockup detectors, `hung_task`, watchdog pretimeout, pstore. Suspect counter wrap (`time_after()`), slow leaks, saturating counters.
-- **Q36. Model inference runs and the UI stutters.** Trace first; then UI in a higher-weight cgroup with `uclamp.min`, inference capped with `cpu.max`, check for priority inversion on shared locks.
-- **D3 / D6. Lifetime bugs.** Take the reference inside the RCU read section with `kref_get_unless_zero()`; stop work items and timers *before* the final put.
+- **Q12. What happens in a system call such as `read()`?** Trap into kernel mode → dispatch by call number → look up the open file behind the descriptor → serve from the in-memory file cache (storage on a miss) → copy into the caller's buffer → return, maybe switching tasks on the way out.
+- **Q13. A program allocates 1 GB, then touches it.** Allocation only reserves address space; each first touch faults in a zeroed page (**demand paging**). Under pressure the OS reclaims memory, and as a last resort kills a process. Same as guest RAM in your VMM.
+- **Q15. Why can't you sleep holding a spinlock?** A spinlock makes waiters busy-wait. If the holder sleeps, they burn CPU until it wakes, and if it switched off preemption or interrupts it may never be scheduled again: deadlock.
+- **Q1. What may an interrupt handler do?** Acknowledge the device and defer the rest. It has no thread of its own to put to sleep, so no blocking, no sleeping locks, no touching user memory.
+- **Q5. Which primitive protects shared state?** Don't share → atomic → spinlock (interrupt involved or tiny section) → sleeping lock (holder may block) → read-copy-update (read-mostly pointers).
+- **Q16. A bad pointer reaches a system call.** The kernel checks the range is user memory and recovers from a fault there with an error instead of crashing. Copy user data once, validate the copy, use only the copy.
+- **Q27. What must happen before `fsync()` returns?** The file's data reaches its blocks, the metadata change commits in the journal, and the drive's write cache is flushed, in that order.
+- **Q37. The device hangs after about three days.** Detect it (watchdog, lockup detectors), keep the log across the reboot, then suspect time arithmetic that breaks when a counter wraps, slow leaks and saturating counters.
+- **Q33. Model inference runs and the UI stutters.** Measure first; then give the UI priority and a fast core, cap the background work, and check for priority inversion on shared locks.
+- **D3 / D6. Lifetime bugs.** Take a reference while the lookup is still protected; stop timers and deferred work *before* the object is freed.
+- **The Linux names behind these:** `ksys_read()`, `copy_to_user()`, `copy_from_user()`, ext4's jbd2 journal, `hung_task`, `time_after()`, cgroup `cpu.max` and `uclamp.min`, `kref_get_unless_zero()`. Each is explained where its question is.
 
 ## How to drill
 
@@ -23,17 +24,19 @@ The 10 most likely to come up. If you can only drill ten, drill these.
 2. Open the answer. Note what you missed, not what you said differently.
 3. Next session, start with the ones you missed.
 
-Section references point to the chapter that teaches the topic.
+Each group starts with **concept questions** that any OS has an answer to; give that answer first. The **In Linux** questions and the "In Linux" part of an answer are the follow-up a kernel interviewer will push into. Section references point to the chapter that teaches the topic.
 
 ## Group A: reported for OpenAI embedded roles
 
-Reported by a prep site ([Dataford](https://dataford.io/interview-guides/openai/embedded-engineer)).
+Reported by a prep site ([Dataford](https://dataford.io/interview-guides/openai/embedded-engineer)). All ten are any-OS concepts; the Linux line, where there is one, is the follow-up.
 
 **1. Process, thread, interrupt handler: what's the difference, and what may an interrupt handler do?**
 
 <details><summary>Answer</summary>
 
-A process has its own address space. Threads share one and each has its own stack. An interrupt handler runs on top of whatever was interrupted, with no context of its own to sleep in. So it must not block, take sleeping locks, or touch user memory: it acknowledges the device and defers the rest to a thread or bottom half (section 9.3).
+A process has its own address space. Threads share one and each has its own stack. An interrupt handler runs on top of whatever was interrupted, with no context of its own to sleep in. So it must not block, take sleeping locks, or touch user memory: it acknowledges the device and defers the rest to a thread.
+
+**In Linux:** the deferred part runs in a threaded IRQ handler, a softirq or a workqueue (section 9.3).
 
 </details>
 
@@ -53,7 +56,9 @@ Confirm with allocator statistics over time, the largest free block, and stack h
 
 <details><summary>Answer</summary>
 
-Put a guard page or canary below the stack so the overflow faults immediately. Read the fault address and stack pointer from the crash log, then find the deep call chain or large local array. The kernel's `VMAP_STACK` gives every kernel stack a guard page for exactly this.
+Put a guard page or canary below the stack so the overflow faults immediately. Read the fault address and stack pointer from the crash log, then find the deep call chain or large local array.
+
+**In Linux:** `CONFIG_VMAP_STACK` (allocate kernel stacks in a virtually mapped area) gives every kernel stack a guard page for exactly this.
 
 </details>
 
@@ -61,7 +66,7 @@ Put a guard page or canary below the stack so the overflow faults immediately. R
 
 <details><summary>Answer</summary>
 
-The hard handler only reads status and acknowledges. Samples go into a pre-allocated ring (section 11.1) and are processed in a thread. Bound the worst-case time with interrupts off, and say what happens on overflow: drop the oldest and count it.
+The handler only reads status and acknowledges. Samples go into a pre-allocated ring (section 11.1) and are processed in a thread. Bound the worst-case time with interrupts off, and say what happens on overflow: drop the oldest and count it.
 
 </details>
 
@@ -73,9 +78,9 @@ In order of preference:
 
 1. **No sharing**: per-CPU data or message passing.
 2. **Atomic** for a single counter or flag.
-3. **Spinlock** when an interrupt handler is involved or the section is tiny.
-4. **Mutex** when the holder may sleep.
-5. **RCU** for read-mostly pointers (Chapter 2).
+3. **Spinlock** (a lock whose waiters busy-wait) when an interrupt handler is involved or the section is tiny.
+4. **Mutex** (a lock whose waiters sleep) when the holder may block.
+5. **RCU** (read-copy-update: readers take no lock; writers publish a new copy and free the old one only after every reader that might see it has finished) for read-mostly pointers (Chapter 2).
 
 </details>
 
@@ -83,7 +88,7 @@ In order of preference:
 
 <details><summary>Answer</summary>
 
-A low-priority task holds a lock a high-priority task needs, and a medium-priority task keeps the holder off the CPU, so the high-priority task waits on the medium one. **Priority inheritance** temporarily raises the holder to the waiter's priority.
+A low-priority task holds a lock a high-priority task needs, and a medium-priority task keeps the holder off the CPU, so the high-priority task waits on the medium one. **Priority inheritance** temporarily raises the holder to the waiter's priority. Most RTOSes offer it on mutexes; in Linux it's the `PTHREAD_PRIO_INHERIT` mutex attribute (built on PI futexes) and the kernel's rt-mutexes.
 
 </details>
 
@@ -99,7 +104,7 @@ Name the scarce resource first. A lookup table spends flash to save CPU; compres
 
 <details><summary>Answer</summary>
 
-Caches keep recently used memory close to the CPU, so data layout and false sharing matter. Virtual memory gives each process its own address map, enforced by the MMU (Chapter 1). DMA lets a device read and write RAM directly, which needs address translation (IOMMU) and cache syncing (section 9.5).
+Caches keep recently used memory close to the CPU, so data layout and false sharing matter. Virtual memory gives each process its own address map, enforced by the MMU (Chapter 1). DMA lets a device read and write RAM directly, which needs address translation (an IOMMU) and cache syncing (section 9.5).
 
 </details>
 
@@ -121,11 +126,13 @@ One owner per value, like a `unique_ptr` the compiler enforces everywhere. Borro
 
 ## Group B: likely from the job postings
 
+### Concepts (any OS)
+
 **11. What happens between power-on and the first user process?**
 
 <details><summary>Answer</summary>
 
-Boot ROM → bootloader → kernel decompression and early setup → driver initcalls → root filesystem mount → `init` (section 7.6). Each stage verifies the next (section 8.5).
+Boot ROM → bootloader → kernel early setup (memory, interrupts, timers) → drivers initialise → root filesystem mounted → the first user process (`init`) starts the rest. Each stage verifies the signature of the next before running it, so a tampered stage doesn't boot (sections 7.6 and 8.6).
 
 </details>
 
@@ -133,11 +140,15 @@ Boot ROM → bootloader → kernel decompression and early setup → driver init
 
 <details><summary>Answer</summary>
 
-1. The libc wrapper puts the syscall number in a register and traps into the kernel.
-2. Entry code saves user registers and dispatches to `ksys_read()`.
-3. It looks up the `struct file` in the process's fd table and calls the filesystem's read method.
-4. That copies from the page cache (reading from storage on a miss) to user memory with `copy_to_user()`.
-5. Return to user mode, possibly rescheduling on the way out.
+**Any OS:**
+
+1. The C library puts the call number and arguments in registers and executes a trap instruction (`svc` on arm64, `syscall` on x86-64).
+2. The CPU switches to kernel mode at a fixed entry point, which saves the user registers and dispatches by call number.
+3. The kernel looks up the open file behind the descriptor in the process's table and calls that filesystem's read.
+4. The data comes from the in-memory file cache, or from storage on a miss, and is copied into the caller's buffer.
+5. Return to user mode, possibly switching to another task on the way out.
+
+**In Linux:** the handler is `ksys_read()` (the common body of the `read` syscall); the fd table yields a `struct file` (one open file: position, flags, operations); the cache is the **page cache**; the copy is `copy_to_user()` (copies to a user address and returns an error instead of crashing if it's bad).
 
 </details>
 
@@ -145,70 +156,96 @@ Boot ROM → bootloader → kernel decompression and early setup → driver init
 
 <details><summary>Answer</summary>
 
-`malloc` calls `mmap`, which only creates a VMA (a range of address space): no memory is used yet. Each first touch page-faults and gets a zeroed page (section 1.2). If memory runs short, reclaim runs, and in the worst case the OOM killer. It's exactly what happens when your VMM `mmap`s guest RAM: the guest's first touch of each page faults it in on the host.
+**Any OS with virtual memory:** a big allocation only reserves address space: no physical memory is used yet. Each first touch of a page faults, and the OS hands it a zeroed page (**demand paging**). If memory runs short, the OS reclaims caches and swaps or compresses, and as a last resort kills a process (Android's low-memory killer, iOS's jetsam).
+
+**In Linux:** `malloc` calls `mmap`, which creates a VMA (one range of address space with uniform permissions); each fault goes through the page-fault handler (section 1.6); the last resort is the OOM killer. It's exactly what happens when your VMM `mmap`s guest RAM: the guest's first touch of each page faults it in on the host.
 
 </details>
 
-**14. How big is a kernel stack, and why does it matter?**
+**14. What does a context switch cost?**
 
 <details><summary>Answer</summary>
 
-16 KB on x86-64, and on arm64 with 4 KB pages. It's fixed and small, so no deep recursion and no large local arrays in kernel code.
+Saving and restoring registers and switching the address space take on the order of a microsecond. The larger cost is indirect: the new task runs with cold caches and TLB. Address-space tags in the TLB (ASID on Arm, PCID on x86) avoid a full flush on every switch; VPIDs do the same for VM exits.
 
 </details>
 
-**15. What does a context switch cost?**
+**15. Why can't you sleep while holding a spinlock?**
 
 <details><summary>Answer</summary>
 
-Saving and restoring registers and switching the address space take on the order of a microsecond. The larger cost is indirect: the new task runs with cold caches and TLB. Address-space tags (ASID on Arm, PCID on x86) avoid a full TLB flush; VPIDs do the same for VM exits.
+Waiters on a spinlock busy-wait, burning their CPUs until you wake. And code holding a spinlock has preemption (and sometimes interrupts) off, so once you sleep the scheduler may never run you again, while the waiters spin forever: the system deadlocks. If the critical section must block, use a sleeping lock instead.
 
 </details>
 
-**16. Why can't you sleep while holding a spinlock?**
+**16. How does the kernel survive a bad pointer passed to a system call?**
 
 <details><summary>Answer</summary>
 
-Other CPUs spin waiting for the lock, burning time until you wake. With interrupts or preemption off, the scheduler may never run you again, so the system deadlocks.
+**Any OS:** the kernel never trusts a user address. It checks the range belongs to user space, and if touching it faults, the fault handler recognises the copy routine and makes the call fail with an error instead of crashing the kernel. It also copies the data in once and validates the copy, because user space can change the original at any time.
+
+**In Linux:** `copy_from_user()` (copies from a user address; returns the bytes it couldn't copy) does the range check, and a fault inside it is redirected through the **exception table** (a list of instructions allowed to fault, with where to resume) to return `-EFAULT` (section 3.2).
 
 </details>
 
-**17. How does the kernel survive a bad pointer passed to a system call?**
+**17. How do you decide between the kernel and user space for new code?**
 
 <details><summary>Answer</summary>
 
-`copy_from_user()` checks that the range is in user space, and any fault inside it is redirected through the exception table to return `-EFAULT` instead of crashing (section 3.2).
+Default to user space. Use the kernel only when the code must run in interrupt context, needs privileged hardware access, or the boundary crossing is too slow. Kernel code is harder to update, and a bug there compromises everything. Microkernels (and Fuchsia) push even drivers out to user space for this reason.
 
 </details>
 
-**18. The device hangs with no console output. What now?**
+**18. How would you isolate untrusted code on the device?**
 
 <details><summary>Answer</summary>
 
-1. Is it alive at all? Watchdog, SysRq, a heartbeat LED.
-2. Read pstore from the previous boot.
-3. Enable lockup detectors and `earlycon`.
+Layer it: a process sandbox (own user ID, filesystem and network view, a system-call filter, mandatory access control) for most code, and a protected VM for the highest-risk work. Say what each layer costs in memory, latency and complexity (section 8.8; protected VMs with pKVM in Chapter 4).
+
+</details>
+
+**19. How would you design a kernel interface for a new device feature?**
+
+<details><summary>Answer</summary>
+
+Walk through section 3.8: who calls it and how often, the object model (usually an fd), control vs. data path, blocking behaviour, how it evolves, security, failure modes, tests. Bring your KVM ioctl experience: you've lived with an interface you couldn't change.
+
+</details>
+
+**20. A device won't stay asleep. How do you find out why?**
+
+<details><summary>Answer</summary>
+
+**Any OS:** something is either waking the system (an interrupt, a timer, a network packet) or holding it awake (a driver or app that says "not now"). Find which: count wake reasons and hold-awake requests per source, then fix the worst one.
+
+**In Linux:** read the wakeup-source statistics and the last wake IRQ, and look for devices stuck active under runtime PM (sections 7.4 and 7.5).
+
+</details>
+
+**21. The device hangs with no console output. What now?**
+
+<details><summary>Answer</summary>
+
+1. Is it alive at all? A hardware watchdog, a magic key combination, a heartbeat LED.
+2. Read the log the previous boot left in RAM that survives a reset.
+3. Turn on lockup detection and the earliest possible console.
 4. If truly dead, halt the CPU with JTAG and read the program counter (Chapter 5).
 
+**In Linux:** SysRq, pstore/ramoops (the RAM log that survives reboot), the soft/hard lockup detectors, and `earlycon`.
+
 </details>
 
-**19. A device won't stay asleep. How do you find out why?**
+### In Linux
+
+**22. How big is a kernel stack, and why does it matter?**
 
 <details><summary>Answer</summary>
 
-Read the wakeup-source and wake-IRQ statistics to see what's waking it, and look for devices stuck active under runtime PM (section 7.4).
+16 KB on x86-64, and on arm64 with 4 KB pages. It's fixed and small, so no deep recursion and no large local arrays in kernel code. (User-space threads get megabytes by default.)
 
 </details>
 
-**20. How would you design a kernel interface for a new device feature?**
-
-<details><summary>Answer</summary>
-
-Walk through section 3.7: who calls it, the object model, control vs. data path, blocking behaviour, how it evolves, security, failure modes, tests. Bring your KVM ioctl experience: you've lived with an interface you couldn't change.
-
-</details>
-
-**21. What makes a kernel patch reviewable?**
+**23. What makes a kernel patch reviewable?**
 
 <details><summary>Answer</summary>
 
@@ -216,15 +253,15 @@ One logical change per patch. Each patch builds and works alone, so `git bisect`
 
 </details>
 
-**22. How do you validate a kernel change against regressions?**
+**24. How do you validate a kernel change against regressions?**
 
 <details><summary>Answer</summary>
 
-KUnit for unit tests, kselftest for user-facing behaviour, syzkaller fuzzing for new interfaces, sanitizer builds (KASAN, KCSAN, lockdep), and a before/after benchmark on a representative workload.
+KUnit (in-kernel unit tests) for units, kselftest for user-facing behaviour, syzkaller fuzzing for new interfaces, sanitizer builds (KASAN for memory errors, KCSAN for data races, lockdep for lock order), and a before/after benchmark on a representative workload.
 
 </details>
 
-**23. How do you carry product-specific kernel patches responsibly?**
+**25. How do you carry product-specific kernel patches responsibly?**
 
 <details><summary>Answer</summary>
 
@@ -232,27 +269,11 @@ Upstream what you can first. Keep the remaining delta small and commented. Rebas
 
 </details>
 
-**24. How do you decide between the kernel and user space for new code?**
-
-<details><summary>Answer</summary>
-
-Default to user space. Use the kernel only when the code must run in interrupt context, needs privileged hardware access, or the boundary crossing is too slow. Kernel code is harder to update, and a bug there compromises everything.
-
-</details>
-
-**25. How would you isolate untrusted code on the device?**
-
-<details><summary>Answer</summary>
-
-Layer a process sandbox (section 8.7) and use a protected VM for the highest-risk work (section 4.6). Say what each layer costs in memory, latency and complexity.
-
-</details>
-
 **26. Tell me about a hardware or firmware problem you diagnosed from software signals.**
 
 <details><summary>Answer</summary>
 
-Prepare one real story from your migration work (Chapter 15.4): the symptom, the misleading first theory, the signal that broke the case, and the fix, with a number.
+Use your cross-boundary bug story (section 15.4): the symptom, the misleading first theory, the signal that broke the case, and the fix, with a number.
 
 </details>
 
@@ -260,12 +281,18 @@ Prepare one real story from your migration work (Chapter 15.4): the symptom, the
 
 Storage, networking, high-speed peripherals, thermal, upstreaming and regression statistics.
 
-**27. What happens on `fsync()` in ext4?**
+### Concepts (any OS)
+
+**27. What must happen before `fsync()` returns on a journaling filesystem?**
 
 <details><summary>Answer</summary>
 
-1. The file's dirty data pages are written to their final blocks first (default `data=ordered`).
-2. jbd2 commits a journal transaction with the metadata.
+**Any OS:** the file's data must be on stable media, the metadata that points to it (size, block map) must be committed in the journal, and the drive's volatile write cache must be flushed, so a power cut can't lose either. Data goes first, so committed metadata never points at garbage.
+
+**In Linux (ext4, default `data=ordered`):**
+
+1. The file's dirty data pages are written to their final blocks.
+2. jbd2 (ext4's journaling layer) commits a transaction with the metadata.
 3. The commit block goes out with a cache flush and force-unit-access, so it's on stable media.
 4. Only then does `fsync` return (sections 17.2–17.3).
 
@@ -275,7 +302,7 @@ Storage, networking, high-speed peripherals, thermal, upstreaming and regression
 
 <details><summary>Answer</summary>
 
-The device writes more to flash than the host sent, because it erases whole blocks and must move live data to free them (roughly 1 / (1 − fraction still valid)). Reduce it with sequential, log-structured writes (f2fs), TRIM/discard of freed blocks, batching small writes, and keeping swap and chatty logs off flash (section 17.4).
+The device writes more to flash than the host sent, because it erases whole blocks and must move live data to free them (roughly 1 / (1 − fraction still valid)). Reduce it with sequential, log-structured writes (f2fs on Linux), TRIM/discard of freed blocks, batching small writes, and keeping swap and chatty logs off flash (section 17.4).
 
 </details>
 
@@ -283,24 +310,17 @@ The device writes more to flash than the host sent, because it erases whole bloc
 
 <details><summary>Answer</summary>
 
-1. The NIC DMAs the frame into a pre-posted receive ring and raises an interrupt.
-2. The handler masks further interrupts and schedules **NAPI**, which polls the ring in softirq context with a budget.
-3. GRO merges segments of the same flow.
-4. The `sk_buff` passes through IP and TCP to the socket's receive queue, and the blocked reader is woken.
+**Any OS:**
 
-NAPI exists so that under load the system polls instead of taking one interrupt per packet; it's the same idea as virtio's "disable notifications while polling".
+1. The network card writes the frame by DMA into a buffer the driver posted in a receive ring, then raises an interrupt.
+2. Under load, one interrupt per packet would swamp the CPU, so the driver masks the interrupt and **polls** the ring in batches until it's empty, then re-enables it.
+3. Packets of the same flow are merged, pass through IP and TCP, land in the socket's receive queue, and the blocked reader is woken.
 
-</details>
-
-**30. What is an `sk_buff`?**
-
-<details><summary>Answer</summary>
-
-The kernel's packet object: metadata plus pointers into a data buffer, with headroom so headers can be pushed and pulled without copying. Clones share the data, so its lifetime and sharing rules matter.
+**In Linux:** the polling is **NAPI** (run in softirq context with a budget per round), the merging is **GRO**, and the packet object is an `sk_buff` (Q40). It's the same idea as virtio's "disable notifications while polling".
 
 </details>
 
-**31. How does Wi-Fi save power on a device?**
+**30. How does Wi-Fi save power on a device?**
 
 <details><summary>Answer</summary>
 
@@ -308,76 +328,52 @@ The radio sleeps between beacons and wakes for the DTIM beacon to learn whether 
 
 </details>
 
-**32. PCIe in two minutes, from a driver's view.**
+**31. A device's DMA isn't cache-coherent. What must the driver do?**
 
 <details><summary>Answer</summary>
 
-Enumeration reads configuration space and assigns BARs. The driver maps the BARs for registers, enables bus mastering, sets up MSI-X vectors (one per queue, steerable to CPUs), and does DMA through the DMA API, which sets up IOMMU mappings. You've seen all of this from the other side when emulating a virtio-pci device. Link power states (ASPM L1 and substates) save power and add exit latency, a classic source of mysterious stalls.
+**Any OS:** the CPU cache and RAM can disagree, and the device sees only RAM. Before the device reads a buffer, the CPU must **clean** (write back) its cached copy; before the CPU reads what the device wrote, it must **invalidate** its stale cached copy. Touching the buffer from the CPU while the device owns it is the bug.
+
+**In Linux (arm64 SoCs):** the streaming DMA API does this: `dma_map_single()` (does the cache maintenance and returns the device's address for the buffer) hands the buffer to the device; `dma_sync_single_for_cpu()` hands it back before the CPU reads. `dma_alloc_coherent()` avoids the maintenance at the cost of uncached memory (section 9.5).
 
 </details>
 
-**33. USB on a device: what do you need to know?**
+**32. How is thermal managed?**
 
 <details><summary>Answer</summary>
 
-The xHCI host controller driver, class drivers above it, **autosuspend** of idle devices through runtime PM, and **gadget mode** when the device itself is the USB peripheral (e.g. for a debug link). Bugs cluster around suspend/resume and hot-unplug with I/O in flight.
+**Any OS:** temperature sensors feed a control loop; crossing a threshold (a **trip point**) engages a cooling action: cap CPU/GPU frequency, spin a fan, cut charging current. On a fanless device the sustained power budget, not peak speed, sets real performance.
+
+**In Linux:** thermal zones, trip points and cooling devices; governors decide how hard to cool: `step_wise` steps through levels, `power_allocator` divides a power budget with a control loop.
 
 </details>
 
-**34. How does a driver handle DMA on an arm64 SoC whose devices aren't cache-coherent?**
+**33. Model inference is running and the UI stutters. What do you change?**
 
 <details><summary>Answer</summary>
 
-With the streaming DMA API: `dma_map_single()` cleans or invalidates the CPU caches for the buffer and returns a device address; `dma_sync_single_for_cpu()` hands it back before the CPU reads. Touching the buffer between map and sync is the bug. `dma_alloc_coherent()` avoids the maintenance at the cost of uncached memory (section 9.5).
+**Any OS:**
+
+1. Measure: a scheduler trace shows whether the UI thread is runnable but waiting.
+2. Give the UI more CPU share and a fast core at a high enough frequency.
+3. Cap the inference's CPU share.
+4. Check for priority inversion on locks the two share.
+
+Avoid giving the UI a fixed real-time priority unless its work is bounded.
+
+**In Linux:** put the UI in a higher-weight cgroup with `uclamp.min` (a floor on the utilisation the scheduler assumes, which steers it to a big core and higher frequency), cap the inference with `cpu.max` (a CPU-time quota per period), and don't make the UI `SCHED_FIFO` (strict real-time priority) unless its work is bounded.
 
 </details>
 
-**35. How is thermal managed?**
+**34. You must change the layout of a struct in a binary interface (an ioctl, a shared ring). How?**
 
 <details><summary>Answer</summary>
 
-Thermal zones report temperatures; trip points trigger cooling devices (CPU/GPU frequency caps, fan, charging current). Governors decide how hard to cool: `step_wise` steps through levels; `power_allocator` divides a power budget with a control loop. On a fanless device the sustained power budget, not peak speed, sets real performance.
+You don't. Add a new command, or carry a `size` field so the kernel can tell versions apart. Reject non-zero values in unknown or reserved fields so they can be given meaning later, and keep every old layout working (section 3.4). KVM's capability checks and versioned structs are the model you already know.
 
 </details>
 
-**36. Model inference is running and the UI stutters. What do you change?**
-
-<details><summary>Answer</summary>
-
-1. Measure: scheduler traces show whether the UI thread is runnable but waiting.
-2. Put the UI thread in a higher-weight cgroup with `uclamp.min`, so it gets a fast core at a high enough frequency.
-3. Cap the inference with `cpu.max` or a lower weight.
-4. Check for priority inversion on shared locks.
-
-Avoid making the UI `SCHED_FIFO` unless its work is bounded.
-
-</details>
-
-**37. Who pays for a buffer shared through `dma-buf`, and when is it freed?**
-
-<details><summary>Answer</summary>
-
-It's freed when the last reference drops: every importer and every fd holds one. Accounting is the weak spot: a buffer allocated by one process and held by another is easy to lose, so device platforms track dma-buf usage per process separately from normal memory stats.
-
-</details>
-
-**38. You must change the layout of an ioctl's struct. How?**
-
-<details><summary>Answer</summary>
-
-You don't. Add a new command, or use a `size` field the kernel uses to tell versions apart. Reject non-zero values in unknown or reserved fields so they can be given meaning later, and keep every old layout working (section 3.3). KVM's capability checks and versioned structs are the model you already know.
-
-</details>
-
-**39. How do you send a patch upstream?**
-
-<details><summary>Answer</summary>
-
-Find maintainers and lists with `scripts/get_maintainer.pl`, run `checkpatch.pl`, write a commit message that explains why, split the series so each patch builds alone, add a cover letter, and send with `git send-email` or `b4`. For v2, list changes below the `---` line and answer every review comment with a change or a reason.
-
-</details>
-
-**40. A benchmark shows a 3% regression. Is it real?**
+**35. A benchmark shows a 3% regression. Is it real?**
 
 <details><summary>Answer</summary>
 
@@ -385,41 +381,37 @@ Pin what you can (CPU frequency, thermal state, background services), run enough
 
 </details>
 
-**41. The device leaks kernel memory over days. How do you find it?**
+**36. The device leaks kernel memory over days. How do you find it?**
 
 <details><summary>Answer</summary>
 
-Trend `/proc/meminfo` and `/proc/slabinfo` to find which cache grows. Then use `kmemleak`, or `page_owner` for page allocations, to get the allocating stack, and check the matching free paths, especially error paths.
+**Any OS:** trend the kernel allocator's per-type statistics to find which kind of object grows, then get the allocating call stack for the survivors and check the matching free paths, especially error paths.
+
+**In Linux:** trend `/proc/meminfo` and `/proc/slabinfo` (per-cache object counts); then `kmemleak` (a leak scanner) or `page_owner` (records the allocating stack of each page).
 
 </details>
 
-**42. A device hangs randomly after about three days.** (Reported.)
+**37. A device hangs randomly after about three days.** (Reported.)
 
 <details><summary>Answer</summary>
 
-- **Instrument:** soft and hard lockup detectors, `hung_task`, a watchdog pretimeout that dumps stacks, pstore to keep the log across the reboot.
-- **Suspect time arithmetic:** a 32-bit millisecond counter wraps at about 49.7 days, and comparisons written without `time_after()` break at the wrap. The kernel starts `jiffies` five minutes before its wrap point so such bugs show up early.
+- **Instrument:** lockup detectors, a check for tasks blocked too long, a watchdog that dumps stacks just before it resets, and a log that survives the reboot.
+- **Suspect time arithmetic:** a 32-bit millisecond counter wraps at about 49.7 days, and comparisons written as `a > b` instead of a wrap-safe subtraction break at the wrap.
 - **Also suspect** slow leaks and counters that saturate.
 
+**In Linux:** soft/hard lockup detectors, `hung_task`, watchdog pretimeout, pstore. Compare ticks with `time_after()` (wrap-safe comparison of `jiffies`, the kernel's tick counter). The kernel starts `jiffies` five minutes before its wrap point so such bugs show up early.
+
 </details>
 
-**43. When is a seqlock better than a reader-writer lock?**
+**38. When is a sequence lock better than a reader-writer lock?**
 
 <details><summary>Answer</summary>
 
-When reads are frequent, short and can simply retry, and writers must never wait for readers. Readers take no lock: read the sequence number, copy the data, retry if it changed. Timekeeping uses it. It doesn't work if readers follow pointers that could be freed under them.
+When reads are frequent, short and can simply retry, and writers must never wait for readers. Readers take no lock: read the sequence number, copy the data, retry if it changed (or was odd, meaning a write was in progress). Timekeeping uses it (Linux: `seqlock_t`). It doesn't work if readers follow pointers that could be freed under them.
 
 </details>
 
-**44. What do `READ_ONCE()` and `WRITE_ONCE()` do, and not do?**
-
-<details><summary>Answer</summary>
-
-They stop the compiler from tearing, merging, re-reading or caching the access. They do **not** order it against other memory accesses as seen by other CPUs; for that you need acquire/release or barriers.
-
-</details>
-
-**45. Where do you put a new feature: a driver, a new subsystem, or user space?**
+**39. Where do you put a new feature: a driver, a new subsystem, or user space?**
 
 <details><summary>Answer</summary>
 
@@ -427,9 +419,74 @@ Start from who calls it and from what context, then pick the smallest kernel sur
 
 </details>
 
+### In Linux
+
+**40. What is an `sk_buff`?**
+
+<details><summary>Answer</summary>
+
+The kernel's packet object: metadata plus pointers into a data buffer, with headroom so headers can be pushed and pulled without copying. Clones share the data, so its lifetime and sharing rules matter.
+
+</details>
+
+**41. PCIe in two minutes, from a driver's view.**
+
+<details><summary>Answer</summary>
+
+Enumeration reads configuration space and assigns BARs (the device's register windows). The driver maps the BARs, enables bus mastering, sets up MSI-X vectors (one interrupt per queue, steerable to CPUs), and does DMA through the DMA API, which sets up IOMMU mappings. You've seen all of this from the other side when emulating a virtio-pci device. Link power states (ASPM L1 and substates) save power and add exit latency, a classic source of mysterious stalls.
+
+</details>
+
+**42. USB on a device: what do you need to know?**
+
+<details><summary>Answer</summary>
+
+The xHCI host controller driver, class drivers above it, **autosuspend** of idle devices through runtime PM, and **gadget mode** when the device itself is the USB peripheral (e.g. for a debug link). Bugs cluster around suspend/resume and hot-unplug with I/O in flight.
+
+</details>
+
+**43. Who pays for a buffer shared through `dma-buf`, and when is it freed?**
+
+<details><summary>Answer</summary>
+
+A `dma-buf` is Linux's way to share one buffer between drivers and processes as an fd (camera → GPU → display). It's freed when the last reference drops: every importer and every fd holds one. Accounting is the weak spot: a buffer allocated by one process and held by another is easy to lose, so device platforms track dma-buf usage per process separately from normal memory stats.
+
+</details>
+
+**44. How do you send a patch upstream?**
+
+<details><summary>Answer</summary>
+
+Find maintainers and lists with `scripts/get_maintainer.pl`, run `checkpatch.pl`, write a commit message that explains why, split the series so each patch builds alone, add a cover letter, and send with `git send-email` or `b4`. For v2, list changes below the `---` line and answer every review comment with a change or a reason.
+
+</details>
+
+**45. What do `READ_ONCE()` and `WRITE_ONCE()` do, and not do?**
+
+<details><summary>Answer</summary>
+
+They stop the compiler from tearing, merging, re-reading or caching the access (like a `volatile` access of the right width). They do **not** order it against other memory accesses as seen by other CPUs; for that you need acquire/release or barriers.
+
+</details>
+
 ## Group D: find the bug (kernel code review)
 
 Each snippet is a pattern that ships in real bugs, and together they test the Kernel posting's "concurrency, synchronization, memory ownership, and resource lifetimes." Say what's wrong, why, and the fix, out loud; how you look matters as much as what you find. The corrected versions are compile-checked in `code/kernel/review_fixes.c`.
+
+**The bug classes first (any OS).** Every snippet is one of these. Name the class before the Linux detail.
+
+| Snippet | Bug class | The rule |
+| --- | --- | --- |
+| D1 | Blocking while holding a busy-wait lock | Allocate or block before taking the lock |
+| D2 | Trusting user memory; reading it twice | Copy in once, validate the copy, use only the copy |
+| D3 | Taking a reference after the lookup's protection ends | Take it while still protected, and only if the object isn't already dying |
+| D4 | Enabling an event source before its handler's data is ready | Initialise everything, then turn on the interrupt last |
+| D5 | Publishing data without ordering | Write the data, then release-store the index; acquire-load before reading |
+| D6 | Deferred work outliving its object | Stop timers and queued work before the final free |
+| D7 | Two locks taken in opposite orders | One global lock order |
+| D8 | Ignoring the caller's buffer size | Bound every copy by the caller's length and your own buffer |
+
+**Linux names in the snippets:** `GFP_KERNEL` (allocation flag meaning "may sleep to reclaim memory"), `kref` (an embedded reference count with a release callback), `idr_find()` (look up an object by integer ID), `platform_get_irq()` / `request_irq()` (get and install an interrupt handler), `devm_*` (resource that is freed automatically when the driver detaches), `smp_store_release()` / `smp_load_acquire()` (release and acquire accesses), `cancel_work_sync()` / `timer_shutdown_sync()` (stop queued work or a timer and wait for a running one).
 
 **D1.**
 
@@ -477,7 +534,7 @@ static long foo_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 <details><summary>Bug and fix</summary>
 
 **Bugs:**
-1. `u->count` dereferences a user pointer directly: invalid, and it faults or is blocked by PAN/SMAP.
+1. `u->count` dereferences a user pointer directly: invalid, and it faults or is blocked by PAN/SMAP (CPU features that stop the kernel touching user memory by accident).
 2. It's also a **double fetch**: user space can raise `count` after the check, so the second copy overflows the buffer.
 3. `r.count * sizeof(*items)` can overflow if `MAX_ITEMS` is ever raised.
 
@@ -505,7 +562,7 @@ struct obj *obj_lookup(u32 id)
 
 **Bug:** the reference is taken after leaving the RCU read section, so the object can be freed in between: use-after-free. Even inside the section, a plain `kref_get()` is wrong, because the count may already be zero with the release in progress.
 
-**Fix:** inside `rcu_read_lock()`, `if (o && !kref_get_unless_zero(&o->ref)) o = NULL;`. On the release side, remove the object from the IDR (under its lock) first, then free it with `kfree_rcu()`, so readers that found it under RCU never touch freed memory (Chapter 2).
+**Fix:** inside `rcu_read_lock()`, `if (o && !kref_get_unless_zero(&o->ref)) o = NULL;`. On the release side, remove the object from the IDR (under its lock) first, then free it with `kfree_rcu()` (free after an RCU grace period), so readers that found it under RCU never touch freed memory (Chapter 2).
 
 </details>
 

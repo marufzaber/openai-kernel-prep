@@ -1,42 +1,84 @@
 # Chapter 4: KVM internals and Arm virtualization
 
-> **Why it matters:** the Linux Kernel posting lists virtualization, and it's your strongest area. Expect the deep-dive round to go one layer below the ioctls: what KVM does inside `KVM_RUN`, how a guest fault gets resolved, how dirty tracking works, and how Arm's EL2 and pKVM isolate a guest from the host.
+> **Why it matters:** the Linux Kernel posting lists virtualization, and it's your strongest area. Expect the deep-dive round to go one layer below the ioctls: how any hypervisor virtualizes CPU, memory and I/O, then what KVM does inside `KVM_RUN`, how a guest fault gets resolved, and how Arm's EL2 and pKVM isolate a guest from the host.
 
 ## At a glance
 
-- **A hypervisor** runs guest kernels unmodified by letting them execute directly on the CPU and trapping only the operations that touch shared state (privileged registers, device memory, unmapped pages).
-- **Hardware virtualization** (VT-x/AMD-V on x86, EL2 on Arm) adds a guest mode the CPU can run in natively, plus a second page-table stage, so the hypervisor no longer has to rewrite or shadow anything.
-- **KVM is a kernel module that turns Linux into the hypervisor.** A VM is a process, each vCPU is an ordinary host thread scheduled like any other, and guest RAM is ordinary anonymous memory in that process.
-- **Three fd levels:** `/dev/kvm` (system), the VM fd (memory, vCPUs, interrupt routing), the vCPU fd (`KVM_RUN`, registers). Each fd is an anonymous inode whose `private_data` points at a `struct kvm` or `struct kvm_vcpu`.
-- **`KVM_RUN` is a loop inside the kernel:** handle pending requests, inject interrupts, disable IRQs, enter the guest, take the exit, dispatch by reason. Most exits are handled in the kernel and loop back; only the rest return to the VMM.
-- **Exits that reach user space:** MMIO no in-kernel device claims, port I/O on x86, system events (PSCI off/reset), dirty ring full, memory-fault conversions, and pending signals (`-EINTR`).
-- **Two-stage translation:** guest page tables map guest-virtual to guest-physical; KVM's stage-2 tables (EPT/NPT/Arm stage 2) map guest-physical to host-physical. A TLB miss with 4 levels at both stages costs up to 24 memory reads.
-- **Stage-2 faults are lazy population:** KVM finds the memslot, resolves the VMM's virtual address through the host's normal fault path, and installs the stage-2 entry. No memslot means MMIO.
-- **MMU notifiers** let the host reclaim, migrate or swap guest pages: the host tells KVM to zap the stage-2 entry, and the next guest access faults it back.
-- **Dirty tracking** write-protects stage 2 and records the first write per page. Collect it as a per-slot **bitmap** (cost ∝ guest size) or per-vCPU **dirty ring** (cost ∝ pages dirtied, throttles the dirtying vCPU).
-- **Arm exception levels:** EL0 apps, EL1 kernel, EL2 hypervisor, EL3 firmware. **VHE** runs the whole host kernel at EL2 (fast). **nVHE** keeps it at EL1 with a small EL2 stub. **pKVM** uses the nVHE split on purpose and stops trusting the host kernel.
-- **pKVM isolates a protected VM** by owning every stage-2 table, including the host's own, and the IOMMU, so neither the host CPU nor host-programmed DMA can touch guest memory.
+**The concepts (any OS):**
+
+- **A hypervisor** runs several operating systems on one machine, each believing it owns the hardware. It must virtualize three things: the CPU, memory and devices.
+- **Trap-and-emulate:** run the guest kernel directly on the CPU but deprivileged; every sensitive operation traps to the hypervisor, which emulates its effect and resumes the guest. Works only if every sensitive instruction traps.
+- **Hardware assist** adds a CPU "guest mode" with a configurable list of events that trap. A trap out is a **VM exit**, the return a **VM entry**; each round trip costs roughly a microsecond, so the hypervisor's job is to keep exits rare.
+- **Memory needs two translations:** guest-virtual → guest-physical (the guest's page tables) → host-physical (the hypervisor's tables). Modern CPUs walk both in hardware; a TLB miss can then cost up to 24 memory reads instead of 4.
+- **Guest RAM is allocated lazily:** the hypervisor maps a guest page only when the guest first touches it, and can take pages back (swap, reclaim) because the next access simply traps again.
+- **Three ways to virtualize a device:** emulate a real one (an exit per register access), paravirtualize it (shared-memory queues, one notification per batch; virtio), or pass a real device through (an IOMMU confines its DMA to the guest).
+- **Confidential VMs** stop trusting the host OS: a small, more privileged component owns the guest's memory mappings and the IOMMU, so a compromised host can't read the guest.
+
+**In Linux:**
+
+- **KVM turns the Linux kernel into the hypervisor.** A VM is a process, each vCPU an ordinary host thread inside `ioctl(KVM_RUN)`, and guest RAM ordinary memory the VMM `mmap`'d. Devices live in the user-space VMM.
+- **`KVM_RUN` is a loop inside the kernel:** enter the guest, take the exit, handle it in the kernel if possible and loop; only MMIO no in-kernel device claims, system events and signals return to the VMM.
+- **Stage-2 faults populate guest memory** through the host's normal page-fault path; **MMU notifiers** zap stage-2 entries when the host reclaims, moves or swaps a page.
+- **ioeventfd, irqfd and vhost** take the virtio data path out of the vCPU loop entirely.
+- **Arm:** EL0 apps, EL1 kernel, EL2 hypervisor, EL3 firmware. **VHE** runs the host kernel at EL2 (fast); **nVHE** keeps it at EL1; **pKVM** uses the nVHE split on purpose so EL2 can stop trusting the host kernel.
 
 ## 4.1 What a hypervisor does
 
-A **hypervisor** (or virtual machine monitor) runs several operating systems on one machine, each believing it owns the hardware. It has to virtualize three things: the CPU (privileged instructions and registers), memory (each guest thinks its RAM starts at address 0) and devices.
+### The concept
 
-The classic technique is **trap-and-emulate**. Run the guest kernel deprivileged, directly on the CPU. Whenever it executes a sensitive instruction, the CPU traps to the hypervisor, which emulates the instruction's effect on the virtual machine's state and resumes the guest. This works only if every sensitive instruction traps (the Popek–Goldberg condition). Early x86 broke that rule: some instructions silently behaved differently in user mode instead of trapping.
+A **hypervisor** (or virtual machine monitor) gives each guest OS the illusion of a whole machine. It virtualizes:
+
+- **the CPU:** privileged instructions and registers (interrupt masking, page-table base, timers) must affect the *virtual* machine, not the real one;
+- **memory:** each guest believes its RAM starts at address 0 and is all its own;
+- **devices:** disks, NICs and interrupt controllers the guest drives with ordinary loads and stores.
+
+The classic technique is **trap-and-emulate**. Run the guest kernel deprivileged, directly on the CPU, so ordinary instructions run at full speed. When it executes a **sensitive instruction** (one that reads or changes machine-wide state), the CPU traps to the hypervisor, which applies the instruction's effect to the virtual machine's saved state and resumes the guest.
+
+```mermaid
+sequenceDiagram
+  participant G as Guest kernel (deprivileged)
+  participant CPU as CPU
+  participant H as Hypervisor
+  G->>CPU: ordinary instructions run natively
+  G->>CPU: sensitive instruction (e.g. write page-table base)
+  CPU->>H: trap (VM exit) with the reason
+  Note over H: emulate the effect on the<br/>virtual machine's state
+  H->>CPU: resume guest (VM entry)
+  CPU->>G: continue after the instruction
+```
+
+*Figure 4.1: trap-and-emulate. The guest runs natively until it touches shared state; only then does the hypervisor step in.*
+
+This works only if every sensitive instruction traps (the **Popek–Goldberg condition**). Classic x86 broke the rule: some instructions silently behaved differently in user mode instead of trapping. That's why four approaches exist:
 
 | Approach | How sensitive operations are caught | Cost | Example |
 | --- | --- | --- | --- |
 | Trap-and-emulate | Guest runs deprivileged; the CPU traps | Fine if traps are rare | Classic mainframes |
 | Binary translation | Hypervisor rewrites guest kernel code on the fly | Complex, translation overhead | Early VMware on x86 |
 | Paravirtualization | Guest is modified to call the hypervisor (hypercalls) | Needs a modified guest | Xen PV, virtio drivers |
-| Hardware-assisted | CPU has a guest mode and a configurable set of traps | Exits cost roughly a microsecond | KVM on VT-x, AMD-V, Arm EL2 |
+| Hardware-assisted | CPU has a guest mode and a configurable set of traps | Exits cost roughly a microsecond | KVM, Hyper-V, Apple's Hypervisor.framework |
 
-**Hardware-assisted virtualization** is what KVM uses. The CPU gets a guest mode (VMX non-root on Intel, EL1/EL0 under an EL2 hypervisor on Arm). The hypervisor configures which events trap (on Arm, bits in `HCR_EL2` (the Hypervisor Configuration Register that selects which guest operations trap to EL2)). A trap out of guest mode is a **VM exit**; the return is a **VM entry**. Memory is virtualized with a second translation stage (section 4.4), which replaced the older and expensive **shadow page tables** (hypervisor-maintained copies of every guest page table).
+**Hardware-assisted virtualization** is what everything uses today. The CPU gets a guest mode, and the hypervisor configures which events trap out of it. Memory gets a second hardware translation stage (section 4.4), which replaced expensive software tricks.
 
-Paravirtualization didn't go away: it moved to devices. **virtio** drivers in the guest talk to the host through shared-memory queues, which is far cheaper than emulating a real NIC register by register.
+**Type 1 vs. type 2** ("bare-metal" hypervisor vs. one hosted inside an OS) is mostly a historical label now. Hyper-V is type 1 with Windows itself running in a privileged "root partition"; KVM is a module that makes the Linux kernel the hypervisor; macOS exposes a KVM-like user-space API (Hypervisor.framework).
+
+### In Linux
+
+KVM uses hardware assist: VMX non-root mode on Intel, SVM on AMD, and EL1/EL0 under an EL2 hypervisor on Arm. On Arm the trap list is a set of bits in `HCR_EL2` (the Hypervisor Configuration Register, which selects which guest operations trap to EL2).
+
+Paravirtualization didn't go away: it moved to devices. **virtio** drivers in the guest talk to the host through shared-memory queues, which is far cheaper than emulating a real NIC register by register (section 4.5).
+
+**Interview angle:** "Why not trap-and-emulate everything?" Each exit costs roughly a microsecond plus cache and TLB pollution, so a design that exits per register access or per packet is slow. Hardware assist makes exits rare for the CPU; paravirtual devices make them rare for I/O.
 
 ## 4.2 KVM's object model: three levels of fd
 
-**KVM** is a Linux kernel module that exposes hardware virtualization through ioctls. Everything else (device models, migration, the boot flow) lives in a user-space VMM such as QEMU, crosvm or Firecracker. KVM does not schedule anything: a vCPU runs only while a host thread sits inside `ioctl(KVM_RUN)`, so the host scheduler decides when the guest runs.
+### The concept
+
+Every hypervisor splits into a **small privileged part** that switches the CPU in and out of guest mode and owns the memory mappings, and a **larger, less privileged part** that models devices, loads firmware and decides policy. Keeping the privileged part small reduces what a bug in device emulation can break.
+
+### In Linux
+
+**KVM** is the privileged part: a Linux kernel module that exposes hardware virtualization through ioctls. Everything else (device models, the boot flow, snapshots) lives in a user-space VMM such as QEMU, crosvm or Firecracker. KVM does not schedule anything: a vCPU runs only while a host thread sits inside `ioctl(KVM_RUN)`, so the host scheduler decides when the guest runs.
 
 You've driven this API from the VMM side. The useful mental shift for the interview: every ioctl you call is a function call into a kernel object, and "the guest is running" just means "a host thread is inside `KVM_RUN` and the CPU is in guest mode".
 
@@ -58,26 +100,44 @@ flowchart TB
   C0 -.- V0
 ```
 
-*Figure 4.1: each fd is a handle on one kernel object. System ioctls go to `/dev/kvm`, VM-wide state to the VM fd, per-CPU state and `KVM_RUN` to a vCPU fd.*
+*Figure 4.2: each fd is a handle on one kernel object. System ioctls go to `/dev/kvm`, VM-wide state to the VM fd, per-CPU state and `KVM_RUN` to a vCPU fd.*
 
 | fd | Typical ioctls | Kernel object |
 | --- | --- | --- |
 | `/dev/kvm` | `KVM_CREATE_VM`, `KVM_CHECK_EXTENSION`, `KVM_GET_VCPU_MMAP_SIZE` | None (global) |
-| VM fd | `KVM_SET_USER_MEMORY_REGION(2)`, `KVM_CREATE_VCPU`, `KVM_IRQFD`, `KVM_IOEVENTFD`, `KVM_CREATE_DEVICE`, `KVM_GET_DIRTY_LOG` | `struct kvm` |
+| VM fd | `KVM_SET_USER_MEMORY_REGION(2)`, `KVM_CREATE_VCPU`, `KVM_IRQFD`, `KVM_IOEVENTFD`, `KVM_CREATE_DEVICE` | `struct kvm` |
 | vCPU fd | `KVM_RUN`, `KVM_GET/SET_ONE_REG`, `KVM_ARM_VCPU_INIT` | `struct kvm_vcpu` |
 
 What happens in the kernel when you call these:
 
-- **`KVM_CREATE_VM`** allocates a `struct kvm` (one VM: its memslots, a reference to the VMM's `mm`, the `mmu_lock` protecting stage-2 tables, the vCPU array, interrupt routing and I/O buses). It registers an MMU notifier on the VMM's `mm` (section 4.4) and returns an fd from `anon_inode_getfd()` (makes an fd backed by no real file; its `private_data` points at the object).
+- **`KVM_CREATE_VM`** allocates a `struct kvm` (one VM: its memslots, a reference to the VMM's address space, the `mmu_lock` protecting stage-2 tables, the vCPU array, interrupt routing and I/O buses). It registers an MMU notifier on the VMM's address space (section 4.4) and returns an fd from `anon_inode_getfd()` (makes an fd backed by no real file; its `private_data` points at the object).
 - **`KVM_CREATE_VCPU`** allocates a `struct kvm_vcpu` (one virtual CPU: saved guest registers, pending requests, and the shared run page) and another anonymous fd. Offset 0 of that fd's `mmap` is **`struct kvm_run`** (the page shared with user space that carries the exit reason and its details).
 - **`KVM_SET_USER_MEMORY_REGION`** installs a **memslot**, `struct kvm_memory_slot` (maps a guest-physical range to a range of the VMM's virtual addresses). It does not touch stage 2; pages are mapped lazily on first guest access. Nice to know: vCPUs read the memslot array under SRCU (a "sleepable RCU" scheme where readers take no lock and an updater publishes a new array, then waits for old readers to finish), so a memslot update never blocks a running vCPU.
 - vCPU ioctls are meant to be called from the thread that created the vCPU ([API doc](https://docs.kernel.org/virt/kvm/api.html)). The generic code (`virt/kvm/kvm_main.c`) takes `vcpu->mutex` and hands off to architecture code in `arch/x86/kvm` or `arch/arm64/kvm`.
 
 ## 4.3 Inside `KVM_RUN`: the run loop and exits
 
-![Figure 4.2: the KVM_RUN loop](../figures/fig-4-1-kvm-run-loop.png)
+### The concept
 
-*Figure 4.2: the inner loop (prepare, guest, handle) stays in the kernel. Only exits the kernel can't finish take the outer loop through the VMM.*
+Every hardware-assisted hypervisor runs the same loop per virtual CPU: prepare (deliver pending virtual interrupts), enter guest mode, run until something traps, look at why, handle it, repeat. Two design questions decide performance:
+
+- **Where is each exit handled?** Cheap, common exits (a timer register, a page fault on guest RAM) should be handled close to the hardware; rare or policy-heavy ones (an access to an emulated disk) can go further out, to the device-model process, at several times the cost.
+- **What happens when the guest idles?** A guest that executes "wait for interrupt" should give the physical CPU back, but sleeping and waking costs latency, so hypervisors often spin briefly first.
+
+### In Linux
+
+```mermaid
+flowchart LR
+  A["VMM thread:<br/>ioctl(KVM_RUN)"] --> B["KVM: prepare<br/>(requests, inject<br/>interrupts)"]
+  B -- "VM entry" --> C["Guest runs until<br/>the CPU traps out"]
+  C -- "VM exit" --> D{"KVM: can the<br/>kernel finish it?"}
+  D -- "yes: loop" --> B
+  D -- "no" --> E["KVM: fill kvm_run,<br/>return from ioctl"]
+  E --> F["VMM handles it:<br/>MMIO, system<br/>event, signal"]
+  F -- "KVM_RUN again" --> A
+```
+
+*Figure 4.3: the inner loop (prepare, guest, handle) stays in the kernel. Only exits the kernel can't finish take the outer loop through the VMM.*
 
 The steps from `ioctl()` to the first guest instruction and back:
 
@@ -132,9 +192,6 @@ for (;;) {
 		break;
 	case KVM_EXIT_SYSTEM_EVENT:  /* arm64 PSCI SYSTEM_OFF / SYSTEM_RESET */
 		return run->system_event.type;
-	case KVM_EXIT_DIRTY_RING_FULL:
-		harvest_dirty_rings();   /* section 4.5 */
-		break;
 	default:
 		return -EIO;
 	}
@@ -143,32 +200,44 @@ for (;;) {
 
 Facts to have ready:
 
+- **Exits that reach user space:** unclaimed MMIO (and port I/O on x86), system events (PSCI off/reset), memory-fault conversions for confidential guests, forwarded hypercalls, and a pending signal (`-EINTR`). Everything else loops inside the kernel.
 - **Cost:** an exit handled in the kernel is roughly a microsecond or less; a round trip to user space is several times that. Measure on your hardware.
-- **MMIO completes on re-entry.** For a load, the VMM writes `run->mmio.data` and KVM copies it into the guest register on the next `KVM_RUN`. Before saving vCPU state for migration, re-enter with `immediate_exit` set to complete the pending access without running more guest code.
+- **MMIO completes on re-entry.** For a load, the VMM writes `run->mmio.data` and KVM copies it into the guest register on the next `KVM_RUN`. If you need to stop a vCPU right after such an exit (pause, reset, reading its registers), re-enter once with `immediate_exit` set so the access completes without running more guest code.
 - **Kicking a vCPU:** inside the kernel, `kvm_vcpu_kick()` (sends an IPI, an inter-processor interrupt, to the physical CPU running the vCPU so it exits guest mode) is how requests and interrupts reach a running guest. This is also what your irqfd write triggers underneath. From user space, signal the vCPU thread or set `kvm_run->immediate_exit`.
 - **Halt polling:** when the guest idles (`WFI`/`HLT`), KVM spins briefly before blocking the thread. It trades host CPU for wake-up latency; `KVM_CAP_HALT_POLL` caps it per VM ([docs](https://docs.kernel.org/virt/kvm/halt-polling.html)).
-- **The vCPU is preemptible.** The host scheduler can preempt or migrate the vCPU thread like any other; KVM saves and reloads guest CPU state around it (nice to know: via "preempt notifiers"), so the guest moves between physical CPUs transparently.
+- **The vCPU is preemptible.** The host scheduler can preempt the vCPU thread or move it to another physical CPU like any other thread; KVM saves and reloads guest CPU state around it (nice to know: via "preempt notifiers"), so the guest never notices.
 
 **How to talk about this as a VMM engineer:** "From user space I see one blocking ioctl. Underneath it's a loop that handles most exits in the kernel at roughly microsecond cost; my job in the VMM is to keep the remaining exits rare, which is why we use ioeventfd, irqfd and in-kernel interrupt controllers."
 
 ## 4.4 Guest memory: two-stage translation and stage-2 faults
 
-**Virtual vs. physical, in one line:** a program uses virtual addresses; the MMU translates them through page tables (a tree of tables, 512 entries per 4 KB table on 64-bit, 9 address bits per level) to physical RAM addresses, caching results in the TLB (Chapter 1). A VM adds a second translation.
+### The concept
 
-**Guest physical memory** is what the guest kernel believes is RAM. In KVM it's the region you `mmap` in the VMM and register as a memslot. So there are three kinds of address:
+**Virtual vs. physical, in one line:** a program uses virtual addresses; the MMU translates them through page tables (a tree of tables, 512 entries per 4 KB table on 64-bit, 9 address bits per level) to physical RAM addresses, caching results in the TLB (Chapter 1). A VM adds a second translation, so there are three kinds of address:
 
 - **GVA** (guest virtual): what guest programs use.
-- **GPA** (guest physical; Arm calls it IPA, intermediate physical address): what the guest kernel puts in its page tables.
+- **GPA** (guest physical; Arm calls it IPA, intermediate physical address): what the guest kernel believes is RAM and puts in its page tables.
 - **HPA** (host physical): real RAM.
 
-![Figure 4.3: two-stage translation](../figures/fig-4-3-two-stage-translation.svg)
+Two ways to make the hardware honour both translations:
 
-*Figure 4.3: the hardware walks both stages on a TLB miss (top row). KVM builds stage 2 lazily through the memslot and the host's own page tables (bottom row).*
+- **Shadow page tables** (older, software): the hypervisor write-protects the guest's page tables, traps every change, and keeps a combined GVA→HPA copy that the real MMU uses. Correct but exit-heavy.
+- **Nested paging** (today, hardware): the guest owns GVA→GPA; the hypervisor owns a second table, GPA→HPA; the MMU walks both on a TLB miss. Guest page-table edits cause no exits.
 
-- **Stage 1** belongs to the guest. KVM never touches it; the guest changes its page tables without exits.
-- **Stage 2** belongs to KVM (EPT on Intel, NPT on AMD, stage 2 on Arm, rooted in `VTTBR_EL2`). It maps GPA to HPA in ordinary 4 KB pages or 2 MB / 1 GB blocks.
-- **The cost:** every guest page-table entry is itself at a GPA, so each stage-1 step needs a stage-2 walk. With 4 levels at both stages, a TLB miss can take (4+1)×(4+1)−1 = 24 memory reads instead of 4. Huge pages at stage 2 cut this sharply, which is why VMMs back guest RAM with THP or hugetlbfs.
+Because the hypervisor owns the second table, it can **allocate guest RAM lazily** (map a page on first touch), **overcommit** (promise guests more RAM than exists), and **reclaim** (unmap a page and let the next guest access trap). Other hypervisors do the same; only the bookkeeping differs.
+
+![Figure 4.4: two-stage translation](../figures/fig-4-3-two-stage-translation.svg)
+
+*Figure 4.4: the hardware walks both stages on a TLB miss (top row). KVM builds stage 2 lazily through the memslot and the host's own page tables (bottom row).*
+
+- **The cost:** every guest page-table entry is itself at a GPA, so each stage-1 step needs a stage-2 walk. With 4 levels at both stages, a TLB miss can take (4+1)×(4+1)−1 = 24 memory reads instead of 4. Huge pages at stage 2 cut this sharply, which is why VMMs back guest RAM with huge pages.
 - **TLB tagging:** entries are tagged with a VM identifier (VMID on Arm, VPID on x86), so switching VMs doesn't flush the TLB.
+
+### In Linux
+
+- **Stage 1** belongs to the guest. KVM never touches it.
+- **Stage 2** belongs to KVM (EPT on Intel, NPT on AMD, stage 2 on Arm, rooted in `VTTBR_EL2`). It maps GPA to HPA in ordinary 4 KB pages or 2 MB / 1 GB blocks.
+- **Guest physical memory** is the region you `mmap` in the VMM and register as a memslot. To the host it's just a VMA (a range of the VMM's address space) like any other.
 
 **A stage-2 fault** happens when the guest touches a GPA that has no stage-2 entry yet, or writes to one that's write-protected. It's how KVM populates guest memory on demand:
 
@@ -184,105 +253,75 @@ flowchart LR
   G --> H["Re-enter guest;<br/>instruction<br/>re-executes"]
 ```
 
-*Figure 4.4: a stage-2 fault is a memslot lookup plus an ordinary host fault, then a page-table insert. A missing memslot means the access was to a device.*
+*Figure 4.5: a stage-2 fault is a memslot lookup plus an ordinary host fault, then a page-table insert. A missing memslot means the access was to a device.*
 
 The entry points: arm64 `kvm_handle_guest_abort()` (classifies a stage-2 abort as memory or MMIO) calls `user_mem_abort()` (resolves the host page and installs the stage-2 mapping); on x86 the equivalent is `kvm_tdp_page_fault()` (the EPT/NPT fault handler).
 
-**MMU notifiers** (`mmu_notifier`: callbacks the host mm invokes before it changes a process's page tables) are the other half. When the host reclaims, migrates, compacts or swaps a page of the VMM, KVM's callback zaps the matching stage-2 entry and flushes the TLB. The sequence-count check in Figure 4.4 catches a notifier that fired while the fault was in flight.
+**MMU notifiers** (`mmu_notifier`: callbacks the host memory manager invokes before it changes a process's page tables) are the other half. When the host reclaims, swaps, or moves a page of the VMM (compaction, NUMA balancing), KVM's callback zaps the matching stage-2 entry and flushes the TLB. The sequence-count check in Figure 4.5 catches a notifier that fired while the fault was in flight.
 
-The consequence to say out loud: **guest RAM is ordinary host memory.** Swap, page migration, transparent huge pages (THP), same-page merging (KSM) and userfaultfd (the basis of postcopy migration) all apply to it, and nothing needs to be pinned. As a VMM engineer: "the memslot is just a VMA in my process; KVM borrows the host's page-fault and reclaim machinery and keeps stage 2 in sync with it."
+The consequence to say out loud: **guest RAM is ordinary host memory.** Swap, moving pages, transparent huge pages (THP), same-page merging (KSM) and userfaultfd (lets the VMM resolve guest page faults itself, section 1.12) all apply to it, and nothing needs to be pinned. As a VMM engineer: "the memslot is just a VMA in my process; KVM borrows the host's page-fault and reclaim machinery and keeps stage 2 in sync with it."
 
 **guest_memfd** (6.8) is the exception, built for confidential guests. `KVM_CREATE_GUEST_MEMFD` returns a file bound to one VM that user space can't map, read or write. `KVM_SET_USER_MEMORY_REGION2` attaches it to a memslot, per-page attributes mark ranges private or shared, and a private/shared mismatch the kernel can't resolve returns `KVM_EXIT_MEMORY_FAULT` so the VMM can convert the page.
 
-## 4.5 Dirty tracking
+## 4.5 Device I/O and interrupts without exits
 
-Live migration copies guest memory while the guest runs, so it needs to know which pages changed since they were sent. KVM marks pages dirty in one of two ways:
+### The concept
 
-- **Write protection** (all architectures): clear write permission in stage 2. The first write to each page faults; KVM records the page, restores write access and resumes. Logging also forces 4 KB granularity, so KVM splits huge stage-2 mappings when it starts.
-- **PML** (Intel Page-Modification Logging): the CPU itself appends dirtied GPAs to a 512-entry buffer and exits when it fills, saving a fault per page.
+A guest needs devices and interrupts. The three device strategies trade speed against generality:
 
-It then hands the dirty set to user space in one of two forms. You've used both from the VMM; the figure shows what each costs.
+| Strategy | Guest sees | Cost per I/O | Trade-off |
+| --- | --- | --- | --- |
+| Full emulation | A real device model (e.g. an e1000 NIC) | An exit per register access | Any unmodified driver works; slow |
+| Paravirtual | A device designed for VMs (virtio) | One notification per batch; data in shared-memory queues | Needs a virtio driver; fast, portable |
+| Passthrough | The real hardware | Near native | Needs an IOMMU to confine DMA; ties the VM to that device |
 
-![Figure 4.5: dirty bitmap vs dirty ring](../figures/fig-4-5-dirty-bitmap-vs-ring.svg)
+Interrupts need the same treatment. Delivering a virtual interrupt by exiting and editing guest state is slow, so CPUs add **virtual interrupt controllers**: the hypervisor writes a pending interrupt into hardware state, and the guest acknowledges and completes it without exiting. The fastest exit is the one that never happens.
 
-*Figure 4.5: the bitmap is scanned in full every round; the ring holds only the pages that were dirtied, and the VMM chases KVM's write position.*
+### In Linux
 
-**Bitmap.** `KVM_GET_DIRTY_LOG` copies out one bit per page for a memslot. With `KVM_CAP_MANUAL_DIRTY_LOG_PROTECT2`, the get no longer clears and re-protects; you call `KVM_CLEAR_DIRTY_LOG` on 64-page-aligned chunks just before sending them. `KVM_DIRTY_LOG_INITIALLY_SET` starts with every bit set, so enabling logging doesn't write-protect all memory at once.
+KVM moves the hot I/O paths into the kernel:
 
-**Dirty ring.** One ring per vCPU of `struct kvm_dirty_gfn {flags, slot, offset}` entries, mmap'd from the vCPU fd. Enable `KVM_CAP_DIRTY_LOG_RING` right after `KVM_CREATE_VM` and before creating vCPUs; the size must be a power of two. A vCPU whose ring fills exits with `KVM_EXIT_DIRTY_RING_FULL`, which throttles exactly the vCPU doing the dirtying.
+- **In-kernel interrupt controller.** arm64 has the **vGIC**: KVM emulates the distributor and loads pending virtual interrupts into the GIC's hardware list registers before each entry, so the guest acknowledges and completes them without trapping. x86 emulates the local APIC; APICv or posted interrupts deliver without an exit.
+- **irqfd:** writing to an eventfd raises a guest interrupt. In resample mode for level-triggered lines, a second eventfd tells user space when the guest issued the EOI.
+- **ioeventfd:** a guest write to a registered MMIO address signals an eventfd inside the kernel instead of returning `KVM_EXIT_MMIO`.
+- **virtio + vhost:** virtio queues are shared rings in guest memory. The guest's kick is an ioeventfd and the completion interrupt is an irqfd, so with an in-kernel (vhost) or separate-thread backend the data path never goes through the vCPU's `KVM_RUN` loop.
+- **Passthrough** is VFIO: the VMM gets the device's IOMMU domain and maps guest RAM into it (section 9.5).
+- **Time:** arm64 guests read the virtual arch timer directly; KVM only emulates the timer interrupt. x86 guests use kvmclock and TSC scaling.
 
-| | Bitmap | Dirty ring |
-| --- | --- | --- |
-| Cost per round | ∝ guest memory size | ∝ pages dirtied |
-| Granularity | Per memslot | Per vCPU |
-| Throttling | None built in | A full ring stops that vCPU |
-| Writes outside vCPU context | Captured | Need a backup bitmap |
-
-**Ring protocol.** Kick all vCPUs first (so PML buffers drain into the rings). For each ring, read entries in order while `flags == DIRTY`, record the page, set `flags = RESET`. Then call `KVM_RESET_DIRTY_RINGS`, which re-write-protects those pages, and only **then** read their contents. Reversed, a write between your read and the re-protect is never logged and you send a stale page.
-
-File: [`code/c/dirty_ring.c`](../code/c/dirty_ring.c) (with a small test). Notice the acquire/release pair: the flag is the publication point between KVM and the VMM.
-
-```c
-/*
- * ring:      mmap(vcpu_fd, offset = KVM_DIRTY_LOG_PAGE_OFFSET * page_size)
- * ring_size: number of entries (a power of two), fixed when the cap is enabled
- * fetch:     this vCPU's read index, kept by user space across calls
- */
-static uint32_t dirty_ring_harvest(struct kvm_dirty_gfn *ring, uint32_t ring_size,
-				   uint32_t *fetch,
-				   void (*mark_dirty)(uint32_t slot, uint64_t offset))
-{
-	uint32_t n = 0;
-
-	for (;;) {
-		struct kvm_dirty_gfn *e = &ring[*fetch & (ring_size - 1)];
-
-		/* acquire/release: needed on arm64, harmless on x86 */
-		if (__atomic_load_n(&e->flags, __ATOMIC_ACQUIRE) != KVM_DIRTY_GFN_F_DIRTY)
-			break;                  /* unused or already harvested */
-		mark_dirty(e->slot, e->offset);
-		__atomic_store_n(&e->flags, KVM_DIRTY_GFN_F_RESET, __ATOMIC_RELEASE);
-		(*fetch)++;
-		n++;
-	}
-	return n;
-}
-
-/* After harvesting every vCPU: re-protect the pages, then read their data. */
-static int dirty_ring_reset(int vm_fd)
-{
-	return ioctl(vm_fd, KVM_RESET_DIRTY_RINGS, 0);
-}
+```mermaid
+sequenceDiagram
+  participant G as Guest vCPU
+  participant K as KVM (host kernel)
+  participant B as Device backend thread
+  G->>K: MMIO write to queue-notify address
+  K->>B: ioeventfd signaled (no exit to VMM)
+  Note over G: guest keeps running
+  Note over B: process descriptors<br/>in guest memory
+  B->>K: write irqfd
+  K->>G: inject virtual interrupt (vGIC list register)
 ```
 
-Arm specifics: weakly ordered CPUs must enable `KVM_CAP_DIRTY_LOG_RING_ACQ_REL` instead of the plain ring cap. Pages dirtied outside any vCPU, such as the vGIC ITS tables saved at migration time, have no ring to land in, so `KVM_CAP_DIRTY_LOG_RING_WITH_BITMAP` adds a small backup bitmap.
+*Figure 4.6: a virtio request with ioeventfd and irqfd. The VMM's vCPU thread never sees it.*
 
-**Precopy convergence on a whiteboard.** Let *M* be guest memory, *B* the transfer rate and *D* the dirty rate. Each round resends what was dirtied during the previous one, so rounds shrink by *D/B*:
-
-```math
-R_{i+1} = R_i \cdot \frac{D}{B}, \qquad \text{total sent} = \frac{M}{1 - D/B}, \qquad \text{downtime} \approx \frac{R_{\text{last}}}{B} + t_{\text{device state}}
-```
-
-It converges only if *D < B*. Worked example: 16 GiB guest, 10 Gb/s link (about 1,192 MiB/s), dirtying 300 MiB/s, so *D/B* ≈ 0.25:
-
-| Round | Sent | Takes |
-| --- | --- | --- |
-| 0 | 16,384 MiB | 13.7 s |
-| 1 | 4,123 MiB | 3.5 s |
-| 2 | 1,038 MiB | 870 ms |
-| 3 | 261 MiB | 219 ms |
-| 4 | 66 MiB | 55 ms |
-| 5 | 16.5 MiB | 14 ms |
-
-With a 50 ms downtime budget, pause after round 4 and send round 5's 16.5 MiB while stopped. Total sent is about 21.4 GiB in 18.4 s. If *D* approaches *B*, you need throttling (the dirty ring gives it per vCPU), compression or postcopy.
+**Interview angle:** "How would you make a virtual NIC fast?" Paravirtualize it (virtio), batch notifications, move the kick and completion onto ioeventfd/irqfd so the vCPU never exits to user space, and use vhost or a dedicated backend thread for the data path; passthrough if you can give up device sharing.
 
 ## 4.6 Arm: exception levels, VHE, nVHE and pKVM
 
+### The concept
+
+CPUs have **privilege levels** (x86 calls them rings, Arm calls them exception levels). Virtualization adds one more level above the OS kernel for the hypervisor. Where the host OS runs relative to that level is a design choice:
+
+- **Host OS beside the hypervisor level:** the host kernel is trusted and every guest entry needs an extra hop.
+- **Host OS inside the hypervisor level:** fastest, but the host kernel can see everything.
+- **Host OS below a tiny hypervisor:** a **confidential** or **protected VM** design. The small hypervisor owns all memory mappings and stops trusting the big host kernel, so a compromised host can't read guest memory. On x86 the same goal is met in hardware with AMD SEV-SNP and Intel TDX.
+
+### In Linux (on Arm)
+
 An **exception level** (EL) is Arm's privilege level; higher numbers are more privileged and an exception can only raise or keep the level. EL0 runs applications, EL1 a kernel, EL2 a hypervisor and EL3 secure firmware (the PSCI and TrustZone monitor). Stage-2 translation, the trap controls in `HCR_EL2` and the world switch all live at EL2.
 
-![Figure 4.6: Arm exception levels in nVHE, VHE and pKVM](../figures/fig-4-2-arm-exception-levels.png)
+![Figure 4.7: Arm exception levels in nVHE, VHE and pKVM](../figures/fig-4-2-arm-exception-levels.png)
 
-*Figure 4.6: the three modes differ only in what runs at EL2 and whether it trusts the host kernel above it.*
+*Figure 4.7: the three modes differ only in what runs at EL2 and whether it trusts the host kernel above it.*
 
 - **nVHE** (no Virtualization Host Extensions): the host kernel runs at EL1 and only a small KVM "hyp" component runs at EL2. Every guest entry is a hypercall from the host into EL2, then a world switch, so each exit costs an extra EL1↔EL2 transition and a save/restore of host EL1 state.
 - **VHE** (ARMv8.1): setting `HCR_EL2.E2H` lets an unmodified kernel run at EL2, so the whole host kernel lives there and enters the guest directly. This is the fast mode for servers.
@@ -300,7 +339,7 @@ How pKVM takes control and keeps it:
 
 What pKVM changes for a VMM engineer:
 
-- **No host-side inspection.** The VMM can't read protected guest memory or registers, so VMM-driven precopy migration and host-side debugging don't apply to pVMs.
+- **No host-side inspection.** The VMM can't read protected guest memory or registers, so host-side debugging, memory dumps and snapshots don't apply to pVMs.
 - **Slower exits.** You lose the VHE fast path, and the hypervisor validates every host request.
 - **User space:** Android's Virtualization Framework runs pVMs with crosvm (a VMM in Rust) and a minimal guest OS, Microdroid.
 
@@ -308,54 +347,31 @@ Arm's hardware answer to the same problem is **CCA** (Confidential Compute Archi
 
 Your pitch: a device that runs agents on private data or untrusted code needs isolation stronger than a process sandbox. Protected VMs are the mechanism that exists on Arm now, and you've spent years on the VMM side of that boundary.
 
-## 4.7 Interrupts and I/O without exits
-
-The fastest exit is the one that never happens. KVM moves the hot I/O paths into the kernel:
-
-- **In-kernel interrupt controller.** arm64 has the **vGIC**: KVM emulates the distributor and loads pending virtual interrupts into the GIC's hardware list registers before each entry, so the guest acknowledges and completes them without trapping. x86 emulates the local APIC; APICv or posted interrupts deliver without an exit.
-- **irqfd:** writing to an eventfd raises a guest interrupt. In resample mode for level-triggered lines, a second eventfd tells user space when the guest issued the EOI.
-- **ioeventfd:** a guest write to a registered MMIO address signals an eventfd inside the kernel instead of returning `KVM_EXIT_MMIO`.
-- **virtio + vhost:** virtio queues are shared rings in guest memory. The guest's kick is an ioeventfd and the completion interrupt is an irqfd, so with an in-kernel (vhost) or separate-thread backend the data path never goes through the vCPU's `KVM_RUN` loop.
-- **Time:** arm64 guests read the virtual arch timer directly; KVM only emulates the timer interrupt. x86 guests use kvmclock and TSC scaling. Migration must carry the clock so guest time doesn't jump.
-
-```mermaid
-sequenceDiagram
-  participant G as Guest vCPU
-  participant K as KVM (host kernel)
-  participant B as Device backend thread
-  G->>K: MMIO write to queue-notify address
-  K->>B: ioeventfd signaled (no exit to VMM)
-  Note over G: guest keeps running
-  Note over B: process descriptors<br/>in guest memory
-  B->>K: write irqfd
-  K->>G: inject virtual interrupt (vGIC list register)
-```
-
-*Figure 4.7: a virtio request with ioeventfd and irqfd. The VMM's vCPU thread never sees it.*
-
 ## Self-test
 
 1. What is trap-and-emulate, and why couldn't classic x86 do it?
    <details><summary>Answer</summary>Run the guest deprivileged and let every sensitive instruction trap to the hypervisor, which emulates it. Some x86 instructions were sensitive but didn't trap in user mode, so they silently misbehaved; that led to binary translation and paravirtualization until VT-x/AMD-V.</details>
-2. What kernel object is behind a vCPU fd, and what is offset 0 of its mmap?
+2. What does hardware assist add, and what is a VM exit?
+   <details><summary>Answer</summary>A guest mode the CPU runs natively plus a hypervisor-configured list of events that trap out of it, and a second translation stage for memory. A VM exit is the trap from guest mode to the hypervisor; it costs roughly a microsecond, so designs aim to make exits rare.</details>
+3. Shadow page tables vs. nested paging?
+   <details><summary>Answer</summary>Shadow: the hypervisor traps guest page-table writes and maintains a combined GVA→HPA table, which costs many exits. Nested: the guest owns GVA→GPA, the hypervisor owns GPA→HPA, and hardware walks both; no exits on guest page-table edits, but TLB misses cost more.</details>
+4. Name three ways to virtualize a device and the trade-off of each.
+   <details><summary>Answer</summary>Full emulation (any driver works, an exit per register access), paravirtual/virtio (fast batched shared-memory queues, needs a virtio driver), passthrough (near native, needs an IOMMU and ties the VM to the hardware).</details>
+5. What kernel object is behind a vCPU fd, and what is offset 0 of its mmap?
    <details><summary>Answer</summary>A `struct kvm_vcpu`, reached through the anonymous inode's `private_data`. Offset 0 is `struct kvm_run`, the shared page with the exit reason and its details.</details>
-3. What happens between `ioctl(KVM_RUN)` and the first guest instruction?
+6. What happens between `ioctl(KVM_RUN)` and the first guest instruction?
    <details><summary>Answer</summary>Take the vCPU mutex, check `immediate_exit`, process `KVM_REQ_*` requests, inject pending interrupts, disable host IRQs and re-check for signals and requests, then VM entry (VMRESUME or the EL2 world switch).</details>
-4. Which exits return to user space?
-   <details><summary>Answer</summary>Unclaimed MMIO (and port I/O on x86), system events such as PSCI off/reset, dirty ring full, memory-fault conversions, forwarded hypercalls, and a pending signal (`-EINTR`). Everything else loops inside the kernel.</details>
-5. Why can a TLB miss in a guest cost 24 memory reads?
+7. Which exits return to user space?
+   <details><summary>Answer</summary>Unclaimed MMIO (and port I/O on x86), system events such as PSCI off/reset, memory-fault conversions, forwarded hypercalls, and a pending signal (`-EINTR`). Everything else loops inside the kernel.</details>
+8. Why can a TLB miss in a guest cost 24 memory reads?
    <details><summary>Answer</summary>Each of the 4 stage-1 table reads is at a guest-physical address that needs its own 4-level stage-2 walk, and the final GPA needs one more: (4+1)×(4+1)−1 = 24. Stage-2 huge pages reduce it.</details>
-6. Walk through a stage-2 fault.
+9. Walk through a stage-2 fault.
    <details><summary>Answer</summary>Exit with the faulting GPA; find the memslot (none means MMIO); compute the VMM virtual address; resolve it to a host page through the normal host fault path; check the MMU-notifier sequence and retry if it changed; install the stage-2 entry under `mmu_lock`; re-enter, and the instruction re-executes.</details>
-7. Why can guest memory be swapped?
-   <details><summary>Answer</summary>It's ordinary host memory mapped through memslots. The MMU notifier zaps the stage-2 entry when the host reclaims the page, and the next guest access faults it back in.</details>
-8. Bitmap or dirty ring?
-   <details><summary>Answer</summary>The ring costs in proportion to pages dirtied and throttles the dirtying vCPU when full. The bitmap costs in proportion to guest size but captures writes made outside vCPU context. On arm64 use the ACQ_REL ring plus the backup bitmap.</details>
-9. Why call `KVM_RESET_DIRTY_RINGS` before reading page contents?
-   <details><summary>Answer</summary>The reset re-write-protects the pages. If you read first, a guest write between the read and the re-protect is never logged, and the destination keeps a stale page.</details>
-10. VHE vs. nVHE?
+10. Why can guest memory be swapped?
+    <details><summary>Answer</summary>It's ordinary host memory mapped through memslots. The MMU notifier zaps the stage-2 entry when the host reclaims the page, and the next guest access faults it back in.</details>
+11. VHE vs. nVHE?
     <details><summary>Answer</summary>VHE runs the host kernel at EL2, so entering the guest needs no extra transition. nVHE runs it at EL1 with a small EL2 stub, costing an extra EL1↔EL2 hop and state save per entry.</details>
-11. What does pKVM protect against, and how does it handle DMA?
-    <details><summary>Answer</summary>A compromised host kernel reading or mapping guest memory. EL2 owns all stage-2 tables, including the host's, and the IOMMU, so neither host CPU accesses nor host-programmed DMA can reach guest-owned pages. It costs the VHE fast path and host-side inspection such as precopy migration.</details>
-12. How does a virtio request avoid exiting to the VMM?
+12. What does pKVM protect against, and how does it handle DMA?
+    <details><summary>Answer</summary>A compromised host kernel reading or mapping guest memory. EL2 owns all stage-2 tables, including the host's, and the IOMMU, so neither host CPU accesses nor host-programmed DMA can reach guest-owned pages. It costs the VHE fast path and host-side inspection of the guest.</details>
+13. How does a virtio request avoid exiting to the VMM?
     <details><summary>Answer</summary>The guest's queue notify is an ioeventfd, handled in the kernel by signaling the backend; the completion is an irqfd that KVM injects through the in-kernel interrupt controller.</details>

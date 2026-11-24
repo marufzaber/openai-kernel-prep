@@ -6,7 +6,7 @@
 
 - **The 60-second pitch** names your boundary: "userspace core of GCP's KVM-based VMM, live migration including Local SSD, dirty tracking, downtime, VM lifecycle at fleet scale → I want that depth on a device where the OS is the product."
 - **The project deck** is 8 slides around Local SSD live migration: problem, constraints, architecture, your decisions, numbers, hardest bug, what you'd change, how it maps to a device OS.
-- **Interviewers push one layer below your slides.** For migration that means KVM's dirty tracking, precopy convergence and the ioctl boundary (Chapter 4). Know it from the kernel side, not only the VMM side.
+- **Interviewers push one layer below your slides.** For migration that means KVM's dirty tracking, precopy convergence and the ioctl boundary. Know it from the kernel side, not only the VMM side; short answers are in 15.3.
 - **Separate "I" from "we"** in every answer. They probe exactly what you did versus the team.
 - **Six STAR stories, two minutes each, a number in every one**: hardest cross-boundary bug, disagreement won with data, regression caught, a time you were wrong, leading without authority, a hard deadline and what you cut.
 - **"You're a VMM person; can you do device kernel work?"** Overlap (kernel/user boundary, memory, latency) + evidence you're learning (this prep, code you wrote).
@@ -78,12 +78,18 @@ The 45-minute past-project presentation. Build it once, as 8–10 slides, around
 
 **Expect a drill one layer below your slides.** A kernel interviewer will ask what happens underneath your ioctls. Have a crisp answer to each:
 
-- How does KVM know a page is dirty, and what does collecting the dirty set cost: bitmap vs. dirty ring? (section 4.5)
-- Why might precopy not converge, and what do you do then: throttle vCPUs, or switch to post-copy with `userfaultfd`?
-- What makes up the final downtime: last dirty pages ÷ bandwidth, device and vCPU state, switchover?
-- How were guest writes to the Local SSD tracked and copied while the guest kept running?
-- What happens if migration fails halfway? Who owns the VM, and how do you roll back?
-- What would change on a device: no second host, but the same lifecycle problem in suspend/resume and updates (Chapter 12.1)?
+- **How does KVM know a page is dirty, and what does collecting the dirty set cost: bitmap vs. dirty ring?**
+  <details><summary>Answer</summary>When dirty logging is on for a memory slot, KVM write-protects the guest's pages in the second-stage page tables (x86 can instead let the CPU log written addresses, Intel PML). The first write to each page faults into KVM, which records the page as dirty and makes it writable again. User space collects the set in one of two ways. A per-slot <b>bitmap</b> (<code>KVM_GET_DIRTY_LOG</code>, which also re-protects the pages, or <code>KVM_CLEAR_DIRTY_LOG</code> to re-protect a chosen range later) costs time proportional to guest memory size on every pass. A per-vCPU <b>dirty ring</b> costs time proportional to pages actually dirtied, and a full ring forces that vCPU to exit to user space until it is harvested, which throttles exactly the vCPU doing the dirtying.</details>
+- **Why might precopy not converge, and what do you do then?**
+  <details><summary>Answer</summary>Precopy sends all memory, then keeps resending pages dirtied meanwhile. If the guest dirties pages faster than the link sends them, the remaining set stops shrinking. Options: throttle the vCPUs (auto-converge) so the dirty rate drops below bandwidth; send faster (compression, more bandwidth); accept a longer pause; or switch to <b>post-copy</b>: start the VM on the destination now and fetch each missing page on first touch, caught with <code>userfaultfd</code> (page faults delivered to a user-space handler). Post-copy's risk: once the VM runs on the destination, losing the source or the network loses the VM, because its memory is split across two hosts.</details>
+- **What makes up the final downtime?**
+  <details><summary>Answer</summary>Three parts: the last dirty set divided by bandwidth; saving, sending and loading vCPU and device state; and the switchover itself (stop on the source, resume on the destination, re-announce the network address). Precopy shrinks the first; the other two are fixed costs you measure and optimise separately.</details>
+- **How were guest writes to the Local SSD tracked and copied while the guest kept running?**
+  <details><summary>Answer</summary>Answer with what your system actually did. The general pattern is the same as memory: track written blocks in a bitmap at the I/O path, copy the whole disk in the background, then iterate over the blocks written since, and send the final set during the pause. State where the tracking lived (VMM, host kernel, storage layer) and why.</details>
+- **What happens if migration fails halfway? Who owns the VM, and how do you roll back?**
+  <details><summary>Answer</summary>Exactly one side runs the VM at any moment, and a handshake decides the switchover. Before it, the source keeps running and the destination is discarded: rollback is free. After it, the destination owns the VM. In post-copy there is no clean rollback, because neither host has all the memory; that is the main reason to prefer precopy when it converges.</details>
+- **What would change on a device?**
+  <details><summary>Answer</summary>There's no second host, but the same lifecycle problem appears in suspend/resume and in updates (Chapter 12.1): capture state consistently, switch over atomically, and always have a way back.</details>
 
 Prepare more detail and more trade-offs than the slides show, because interviewers push past the prepared material.
 
@@ -114,7 +120,7 @@ One story can answer several questions: the disagreement story usually also cove
 
 - **Why OpenAI, why devices, why now?** Read OpenAI's Charter and one recent safety post. One honest sentence on AI safety; for this team, a natural one is about devices: an assistant with a microphone and access to personal data needs strong isolation, on-device privacy defaults and verifiable updates (Chapters 8 and 12).
 - **Why leave Google?** Toward something (building a device OS end to end), never away from something.
-- **"You're a VMM person; can you do device kernel work?"** The overlap is real: the kernel/userspace boundary (you've lived on the KVM ioctl side), memory (dirty tracking, page faults, guest RAM), and latency (migration downtime). Then the evidence that you're closing the gap: what you've studied and built for drivers, power and Arm.
+- **"You're a VMM person; can you do device kernel work?"** The overlap is real, and every piece of it is an OS concept you use daily: the kernel/userspace boundary (`KVM_RUN` and its exits, ioctl ABIs you couldn't change), memory (guest RAM is an `mmap`, every first touch a page fault), devices and interrupts (virtio rings, ioeventfd and irqfd, vhost worker threads: a driver seen from the other side), and lifecycle (pause, resume and snapshot are suspend/resume in miniature). Then the evidence that you're closing the gap: what you've studied and built for drivers, power and Arm.
 
 ## Self-test
 

@@ -6,13 +6,13 @@
 
 **How to play a gated round:** one problem grows through about four gates, and clearing roughly two is reported as the pass bar ([Aced](https://www.aced.io/guides/openai-software-engineer-interview)). Get gate 1 running fast, say each invariant before you write the function, and test as you go. To practise, do gates 1 and 2 of a problem in 45 minutes without looking, then gates 3 and 4 the next day.
 
-**The problems, and the one idea to remember for each:**
+**The problems, the OS idea behind each (in brackets), and the one thing to remember:**
 
-- **16.1 Address-space map (`mmap`, `munmap`, `mprotect`):** a sorted array of disjoint ranges. Every operation is "split at start, split at end, act on the whole ranges in between, merge equal neighbours". Decide what a hole in the middle of `mprotect` does, and say it.
-- **16.2 File-descriptor table with refcounted files:** each fd slot owns one reference to its file. A lookup takes its *own* reference while holding the table lock, so a racing `close` can't free the file under it. Never free while holding the lock.
-- **16.3 Crash-safe append-only log:** each record carries a length and a CRC. Recovery replays from the start, stops at the first bad record and truncates there, so the state is always a prefix. Compaction: write temp → `fsync` → `rename` → `fsync` the directory.
-- **16.4 Overwriting log ring:** 64-bit sequence numbers and byte positions that only grow; the index is `lpos % size`. Writers evict the oldest records and never block; a reader behind the tail is told exactly how many records it lost.
-- **16.5 Dependency version check:** compare versions numerically, part by part. Part 1 is one binary search. Part 2: support is monotonic only *within* a major version, so call once per group and binary-search inside the first supported one.
+- **16.1 Address-space map** (how an OS records which addresses a process may touch): a sorted array of disjoint ranges. Every operation is "split at start, split at end, act on the whole ranges in between, merge equal neighbours". Decide what a hole in the middle of `mprotect` does, and say it.
+- **16.2 File-descriptor table** (handles to shared kernel objects, freed by reference count): each fd slot owns one reference to its file. A lookup takes its *own* reference while holding the table lock, so a racing `close` can't free the file under it. Never free while holding the lock.
+- **16.3 Crash-safe append-only log** (crash consistency: surviving power loss mid-write): each record carries a length and a CRC. Recovery replays from the start, stops at the first bad record and truncates there, so the state is always a prefix. Compaction: write temp → `fsync` → `rename` → `fsync` the directory.
+- **16.4 Overwriting log ring** (a system log whose writers never block): 64-bit sequence numbers and byte positions that only grow; the index is `lpos % size`. Writers evict the oldest records and never block; a reader behind the tail is told exactly how many records it lost.
+- **16.5 Dependency version check** (binary search over versions, like bisecting a regression): compare versions numerically, part by part. Part 1 is one binary search. Part 2: support is monotonic only *within* a major version, so call once per group and binary-search inside the first supported one.
 
 **How the samples are checked.** Each program tests itself against a brute-force model or an exhaustive crash simulation, under AddressSanitizer and UndefinedBehaviorSanitizer; 16.2 and 16.4 also run under ThreadSanitizer. Each has a scale test with a time limit, so a wrong complexity fails `make test`.
 
@@ -25,7 +25,7 @@
 - **Gate 3:** `protect(start, len, prot)`. Merge neighbours that end up with equal protection.
 - **Gate 4:** `map(len, prot)`, which picks the lowest free gap (first fit).
 
-**The concept.** A process's **virtual address space** is a set of ranges it is allowed to touch. The kernel describes each range with one `struct vm_area_struct` (a **VMA**: one contiguous range of a process's addresses with the same permissions and backing). `mmap` adds VMAs, `munmap` removes them, and `mprotect` changes permissions, splitting a VMA when the change covers only part of it. You've seen this from the VMM side: guest RAM is one big `mmap`, so it's one VMA, and `mprotect` on part of it (a guard page, or write-protection for user-space dirty tracking) splits it exactly as in gate 3.
+**The OS idea.** A process's **virtual address space** is a set of ranges it is allowed to touch, each with permissions (read, write, execute) and a backing (a file, or zero-filled anonymous memory). The OS keeps these ranges in a per-process map. Mapping adds a range, unmapping removes one, and changing permissions on part of a range splits it. Every page fault starts with a lookup in this map: is the address inside a range, and does that range allow this access? (Windows keeps the same records and calls them VADs, virtual address descriptors.) You've seen this from the VMM side: guest RAM is one big `mmap`, and `mprotect` on part of it (say, a guard page) splits it exactly as in gate 3.
 
 **Key idea.** Keep the ranges sorted, non-overlapping and in **canonical form**: two touching ranges never have the same protection, because they would have been merged. Then every range operation is three steps:
 
@@ -41,7 +41,7 @@
 
 **The detail interviewers probe: what if `protect` hits a hole?** This version checks the whole range first and returns `-ENOMEM` with nothing changed. Real Linux walks the VMAs in order, so the ranges before the hole are already changed when it returns `-ENOMEM`. Neither is wrong, but say which one you built and why. `munmap` of a range that isn't mapped is not an error, in either.
 
-**Kernel names.** `struct vm_area_struct` (above). The **maple tree** (the B-tree variant that has held a process's VMAs since Linux 6.1; it tracks the largest free gap in each subtree, so gap search is O(log n)). `mmap_lock` (the per-process reader-writer lock that protects the VMA set). `vm.max_map_count` (the per-process VMA limit, 65,530 by default).
+**In Linux.** Each range is a `struct vm_area_struct` (a **VMA**: one contiguous range of a process's addresses with the same permissions and backing); `mmap`, `munmap` and `mprotect` add, remove and split VMAs. The **maple tree** (the B-tree variant that has held a process's VMAs since Linux 6.1; it tracks the largest free gap in each subtree, so gap search is O(log n)). `mmap_lock` (the per-process reader-writer lock that protects the VMA set). `vm.max_map_count` (the per-process VMA limit, 65,530 by default).
 
 **Complexity.** `find` is O(log n). Updates are O(log n) to locate plus O(n) for the `memmove`. First-fit `map` is O(n). An array is fine for an interview; it stops being fine at tens of thousands of mappings (a JIT, a large Java heap), which is why the kernel uses a tree.
 
@@ -288,7 +288,7 @@ int main(void) {
 - **Gate 3:** `fork`: the child shares every open file with the parent.
 - **Gate 4:** thread safety, so that one thread can use a file while another closes its fd.
 
-**The concept.** A **file descriptor** is just an index into a per-process table. Each slot points to an **open file** object, which holds the file position and flags. Several slots, in one process or in several after `fork`, can point to the same open file, so it carries a **reference count**: the number of pointers to it. It is freed when the count drops to zero. Your VMM sees this every day: closing the VM fd from `KVM_CREATE_VM` doesn't destroy the VM while a vCPU fd is still open, because each vCPU holds its own reference to the VM.
+**The OS idea.** A **file descriptor** is just an index into a per-process table. Each slot points to an **open file** object, which holds the file position and flags. Several slots, in one process or in several after `fork`, can point to the same open file, so it carries a **reference count**: the number of pointers to it. It is freed when the count drops to zero. Your VMM sees this every day: closing the VM fd from `KVM_CREATE_VM` doesn't destroy the VM while a vCPU fd is still open, because each vCPU holds its own reference to the VM. (Windows calls the same structure a handle table.)
 
 ```mermaid
 flowchart LR
@@ -334,10 +334,10 @@ sequenceDiagram
 
 **Two rules that interviewers check.**
 
-1. **Never free under the lock.** `close` clears the slot under the lock and drops the reference after unlocking. In the kernel, releasing a file can sleep, so the final release is deferred to `task_work` (a callback the kernel runs when the task returns to user space).
+1. **Never free under the lock.** `close` clears the slot under the lock and drops the reference after unlocking. In Linux, releasing a file can sleep, so the final release is deferred to `task_work` (a callback the kernel runs when the task returns to user space).
 2. **The decrement needs release-acquire ordering.** The thread that sees the count reach zero must see every other thread's writes to the object before it frees it. The increment can be relaxed, because the caller already holds a reference.
 
-**Kernel names.** `struct files_struct` (a process's fd table). `struct file` (one open file: position, flags, refcount). `fget()` and `fput()` (take and drop a reference by fd). Nice to know: `fdget()` skips the reference when the table isn't shared with another thread, because nobody else can close the fd.
+**In Linux.** `struct files_struct` (a process's fd table). `struct file` (one open file: position, flags, refcount). `fget()` and `fput()` (take and drop a reference by fd). Nice to know: `fdget()` skips the reference when the table isn't shared with another thread, because nobody else can close the fd.
 
 **Complexity.** `install` is O(max/64): a bitmap of used fds, scanned a 64-bit word at a time with count-trailing-zeros. Everything else is O(1). Linux adds a second bitmap with one bit per full word and a `next_fd` hint, so the common case is nearly O(1).
 
@@ -608,7 +608,7 @@ int main(void) {
 - **Gate 3:** power can fail mid-write. After restart, the store must equal some prefix of the operations, never a mix.
 - **Gate 4:** compaction. The log grows forever under overwrites, so rewrite it with only the live keys, safely.
 
-**The concept.** A **torn write** is a write that was only partly on disk when the power failed. Appending to a log means at most the *last* record can be torn. Recovery's job is to find where the valid data ends. A length alone can't prove that: a crash can leave a correct length followed by stale or zeroed blocks. A **CRC** (a checksum over the record) can.
+**The OS idea.** A **torn write** is a write that was only partly on disk when the power failed. Appending to a log means at most the *last* record can be torn. Recovery's job is to find where the valid data ends. A length alone can't prove that: a crash can leave a correct length followed by stale or zeroed blocks. A **CRC** (a checksum over the record) can.
 
 **Key idea.** Each record is `magic | crc32 | key length | value length | key | value`, with a special value length meaning "delete". Recovery replays from offset 0 and **stops at the first record that is short, has a bad magic number or length, or fails its CRC**, then truncates the file there, so the next append doesn't land after garbage. An in-memory index maps each key to its value's offset. This is the design of Bitcask, Riak's storage engine.
 
@@ -625,7 +625,7 @@ int main(void) {
 
 A crash before step 3 leaves the old log intact; a crash after it leaves the new one. Skipping step 2 is the classic bug: the rename can reach the disk before the data, leaving a valid name for an empty or partial file (Chapter 17 explains why). Saving a VM snapshot or config file safely is the same four-step dance.
 
-**Kernel names.** `fsync()` (block until the file's data and metadata are on stable storage) and `rename()` (atomically replace one directory entry with another).
+**In Linux.** `fsync()` (block until the file's data and metadata are on stable storage) and `rename()` (atomically replace one directory entry with another).
 
 **Complexity.** `get` is O(1) expected plus one `pread`. `put` is O(1) plus one write. Recovery is O(file size); compaction is O(live data). Memory is O(number of keys), which is Bitcask's known limit: every key must fit in RAM.
 
@@ -1025,7 +1025,7 @@ int main(void) {
 - **Gate 3:** a reader that falls behind must be told exactly how many records it lost.
 - **Gate 4:** multiple writers and readers at once.
 
-**The concept.** Unlike the SPSC ring in section 11.1, this ring **overwrites**: the writer never waits for a reader. That's what a kernel log needs: a message logged from an interrupt can't wait for a slow `dmesg`. The cost is that a slow reader can be **lapped** and lose records, so it must be told.
+**The OS idea.** Unlike the SPSC ring in section 11.1, this ring **overwrites**: the writer never waits for a reader. That's what an OS's own log needs: a message logged from an interrupt handler can't wait for a slow reader. Trace buffers and "flight recorders" that keep the last N seconds work the same way. The cost is that a slow reader can be **lapped** and lose records, so it must be told.
 
 **Key idea.**
 
@@ -1038,7 +1038,7 @@ int main(void) {
 
 *Figure 16.5: seq 7 didn't fit before the end, so it starts at the next multiple of 64 and evicts seq 5. A reader still at seq 4 learns that it lost 2 records.*
 
-**Kernel names.** `printk()` (the kernel's logging call; its ring buffer has been lockless since Linux 5.10, and this problem mirrors it). `/dev/kmsg` (the device a reader uses for the kernel log; a reader that has been lapped gets `EPIPE`).
+**In Linux.** This is the kernel log that `dmesg` reads. `printk()` (the kernel's logging call; its ring buffer has been lockless since Linux 5.10, and this problem mirrors it). `/dev/kmsg` (the device a reader uses for the kernel log; a reader that has been lapped gets `EPIPE`).
 
 **Complexity.** Write is O(length) plus O(1) amortized for eviction, because each record is evicted once. Read is O(length).
 
@@ -1242,6 +1242,8 @@ int main(void) {
 
 **Prompt, as reported.** You're given version strings such as `103.003.02` and an expensive API `is_supported(version)`. Find the earliest version that supports a feature, with as few calls as possible. Part 1 says that once a version supports the feature, every later one does too. Part 2's tests break that assumption: support can turn off again between versions. That follow-up reportedly takes most of the interview ([1point3acres](https://www.1point3acres.com/interview/post/7100047), [Linkjob](https://www.linkjob.ai/interview-questions/openai-coding-interview/)).
 
+**The OS idea.** An updater or package manager must decide which versions of a component work together, and each probe ("does this version support X?") can be expensive: a build, a boot, a test run. With a predicate that flips once from false to true across ordered versions, binary search finds the flip in O(log n) probes. That's also how `git bisect` finds the commit that introduced a kernel regression.
+
 **Key idea.**
 
 - **Parse properly.** Compare numerically, part by part, so `1.10.0 > 1.9.9` and `003 == 3`. Treat missing parts as zero. Reject malformed input loudly. Sort the input yourself, because nobody said it's sorted.
@@ -1432,3 +1434,7 @@ int main() {
    <details><summary>Answer</summary>It adds 2 to its lost count and resumes at seq 6, the oldest record still in the buffer. <code>/dev/kmsg</code> reports this case as <code>EPIPE</code>.</details>
 9. In the version check, Part 2, why is one call per major group enough to skip it?
    <details><summary>Answer</summary>Support is monotonic within a group, so if the newest version is unsupported, every earlier one in the group is too.</details>
+10. Without naming any Linux structure: what does the OS check in a process's address-space map on every page fault?
+    <details><summary>Answer</summary>Whether the faulting address lies inside a mapped range, and whether that range's permissions allow the access (read, write or execute). No range, or the wrong permission, means the process gets a segmentation fault.</details>
+11. Why does an OS's own log overwrite old records instead of blocking the writer?
+    <details><summary>Answer</summary>Writers include interrupt handlers and code holding locks, which can't wait for a slow reader. Losing old records is the lesser harm, as long as a reader is told how many it lost.</details>

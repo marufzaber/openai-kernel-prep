@@ -4,69 +4,93 @@
 
 ## At a glance
 
-- **A system call is a controlled trap.** User code puts a number and up to six arguments in registers and executes `svc #0` (arm64) or `syscall` (x86-64). The CPU jumps to a fixed kernel entry point, which saves registers, looks up the handler in a table and calls it.
-- **The handler runs in process context** on the calling thread's kernel stack, so it may sleep. On return the kernel checks for pending signals and rescheduling, then drops back to user mode. Errors come back as `-errno`.
-- **`ioctl()` is just one system call** that forwards to the driver's `unlocked_ioctl` hook. Your `KVM_RUN` is syscall `ioctl` → VFS → `kvm_vcpu_ioctl()`.
-- **Never dereference a user pointer.** Use `copy_from_user()` / `copy_to_user()`. They check the range, may fault and sleep, and use the **exception table** to turn a bad address into `-EFAULT` instead of a kernel crash.
+**The concepts (any OS):**
+
+- **A system call is a controlled trap.** User code puts a call number and arguments in registers and executes a trap instruction. The CPU raises its privilege level and jumps to one entry point the kernel chose at boot, which dispatches through a table.
+- **The handler runs on behalf of the calling thread,** so it may block. On the way out the kernel delivers pending signals and may reschedule, then drops back to user mode.
+- **Never trust or directly dereference a user pointer.** Check that it points into user space, copy through helpers that turn a bad address into an error code, and hardware (Arm PAN, x86 SMAP) blocks any accidental direct access.
 - **Copy once, validate the copy.** Reading user memory twice is a **double fetch**: another thread can change it between the check and the use.
-- **ioctl ABI rules:** fixed-width types, pointers carried as `__u64`, no implicit padding, `-ENOTTY` for unknown commands, and **reject unknown flags and non-zero reserved fields** so they can mean something later.
-- **High-rate data goes through shared-memory rings** (io_uring, `kvm_run`, virtqueues, perf): entries plus a producer index and a consumer index, each written by one side only. Syscalls are only for sleeping and waking.
-- **Ring ordering:** the producer writes the entry, then release-stores its index; the consumer acquire-loads the index, then reads the entry. The kernel reads user-written indices once and bounds-checks them.
-- **eventfd is a counter behind an fd,** and it works with `epoll`. Multiple signals coalesce into one wakeup. It's the glue under irqfd, ioeventfd and vhost.
-- **sysfs is one value per file; uevents announce devices; anything user space can see is ABI forever.** Experiments go in debugfs.
-- **Interface design in an interview:** callers and rate → object model (an fd) → control vs. data path → blocking/`poll` → evolution → security → failure modes → tests.
+- **Pick the mechanism by caller and rate:** a syscall for system-wide features, a command on a device handle for device control, shared memory for high-rate data, pollable handles for waiting, a filesystem view for simple attributes.
+- **Design for evolution from day one:** fixed-width fields, no implicit padding, **reject unknown flags and non-zero reserved fields**, and add a new command rather than change an old one's meaning.
+- **High-rate data goes through shared-memory rings:** entries plus a producer index and a consumer index, each written by one side. Publish with a release store, consume with an acquire load, and use syscalls only to sleep and wake.
+- **Anything user space can observe becomes ABI.** Put experiments where nobody can depend on them.
+
+**In Linux:**
+
+- arm64 traps with `svc #0` (number in `x8`); x86-64 with `syscall` (number in `rax`). Errors come back as `-errno`.
+- `ioctl()` is one syscall that forwards to the driver's `unlocked_ioctl` hook. Your `KVM_RUN` is `ioctl` → VFS → `kvm_vcpu_ioctl()`.
+- User memory goes through `copy_from_user()` / `copy_to_user()`; a bad address becomes `-EFAULT` through the **exception table**.
+- Unknown ioctl: `-ENOTTY`. Pointers in ioctl structs travel as `__u64`.
+- Rings: io_uring, `kvm_run`, virtqueues, perf. Wakeups: eventfd + `epoll` (the glue under irqfd, ioeventfd and vhost).
+- sysfs is one value per file; uevents announce devices; experiments go in debugfs. "We don't break user space."
 
 ## 3.1 System calls from zero
 
-A **system call** is how a user program asks the kernel to do something it isn't allowed to do itself. The CPU runs user code at a low privilege level (EL0 on arm64, ring 3 on x86) and the kernel at a high one (EL1, ring 0). The only way up is a **trap**: an instruction that switches to the high level and jumps to an address the kernel chose at boot. User code can't choose where it lands.
+**The concept.** A **system call** is how a user program asks the kernel to do something it isn't allowed to do itself. The CPU runs user code at a low privilege level and the kernel at a high one. The only way up is a **trap**: an instruction that switches to the high level and jumps to an address the kernel registered at boot. User code can't choose where it lands, which is what makes the boundary safe.
 
-The round trip on arm64:
+Every OS follows the same round trip:
 
-1. libc puts the syscall number in register `x8` and up to six arguments in `x0`–`x5`, then executes `svc #0`.
-2. The CPU switches to EL1, saves the user return address and flags in system registers, and jumps to the kernel's exception vector.
-3. Entry code saves every user register into a `struct pt_regs` (the saved user register set, kept at the top of the thread's kernel stack, roughly 16 KB) and calls `el0_svc()` (the arm64 C entry point for system calls).
-4. The dispatcher looks up `x8` in `sys_call_table` (the array of handler functions, indexed by syscall number) and calls the handler. Handlers are defined with `SYSCALL_DEFINEn()` (the macro that declares a syscall taking n arguments).
-5. The handler runs in **process context** on behalf of the calling thread: it may block, sleep or take page faults.
-6. The return value goes in `x0`; failures are a negative errno such as `-EFAULT`.
-7. Before returning, the kernel runs exit work: deliver pending signals, and call the scheduler if this thread should yield.
-8. It restores the registers and executes `eret` back to EL0. libc turns `-errno` into `-1` plus `errno`.
-
-x86-64 is the same shape: `syscall` instruction, number in `rax`, entry at `entry_SYSCALL_64`, return with `sysret`.
+1. User code (normally the C library) loads a call number and arguments into registers and traps.
+2. The CPU switches privilege level, saves the user return address, and jumps to the kernel's entry point.
+3. Entry code saves the user registers on the thread's kernel stack.
+4. A dispatcher indexes a table of handlers by the call number and calls one.
+5. The handler runs **on behalf of the calling thread**, so it may block, sleep or take page faults.
+6. The result goes back in a register.
+7. Before returning, the kernel handles pending signals and lets the scheduler switch threads if this one should yield.
+8. It restores registers and returns to user mode.
 
 ```mermaid
 sequenceDiagram
-    participant U as User thread (EL0)
-    participant E as Entry code (EL1)
+    participant U as User thread (user mode)
+    participant E as Kernel entry code
     participant H as Handler
-    Note over U: x8 = number, x0-x5 = args
-    U->>E: trap: svc instruction
-    Note over E: save registers to pt_regs
-    E->>H: sys_call_table[x8](args)
-    Note over H: process context: may sleep, may fault
-    H-->>E: return value or -errno in x0
+    Note over U: call number + args in registers
+    U->>E: trap instruction
+    Note over E: save user registers on kernel stack
+    E->>H: handler_table[number](args)
+    Note over H: runs for this thread: may sleep, may fault
+    H-->>E: result or error code
     Note over E: exit work: signals, reschedule?
-    E-->>U: restore registers, eret
+    E-->>U: restore registers, return to user mode
 ```
 
-**Figure 3.1: A system call is a trap into a fixed entry point, a table lookup, and a return through the same path. Everything between `svc` and `eret` runs on the thread's own kernel stack.**
+**Figure 3.1: A system call is a trap into a fixed entry point, a table lookup, and a return through the same path. Everything between the trap and the return runs on the thread's own kernel stack.**
 
-**Bridge from the VMM side.** When your VMM calls `ioctl(vcpu_fd, KVM_RUN, 0)`, step 4 calls the `ioctl` syscall handler. It finds the `struct file` for `vcpu_fd`, and calls that file's `unlocked_ioctl` hook (the driver's ioctl function in `struct file_operations`, the table of methods every open file has), which for a vCPU fd is `kvm_vcpu_ioctl()`. That is where the vCPU run loop lives (Chapter 4). A pending signal makes `KVM_RUN` return `-EINTR` at step 7: the mechanism your VMM uses to kick a vCPU thread out of the guest.
+**What differs between OSes is the ABI.** On Linux the syscall numbers themselves are the stable contract, so Go and other runtimes trap directly. On Windows and macOS the numbers change between releases; the stable ABI is a library (`ntdll.dll`, `libSystem`), and programs must call through it.
 
-**Cost.** A trivial syscall costs roughly a hundred nanoseconds to a few hundred, more with speculation mitigations. That's why hot paths avoid syscalls with shared memory (3.5), and why `clock_gettime()` runs entirely in user space through the **vDSO** (a small kernel-provided library mapped into every process, reading a kernel-updated time page under a seqlock, Chapter 2).
+**Cost.** A trivial syscall costs roughly a hundred nanoseconds to a few hundred, more with speculation mitigations. That's why hot paths avoid syscalls with shared memory (section 3.5), and why reading the clock usually needs no syscall at all.
+
+**In Linux** (arm64):
+
+- libc puts the number in `x8` and up to six arguments in `x0`–`x5`, then executes `svc #0`. The CPU moves from EL0 to EL1.
+- Entry code saves the user registers into a `struct pt_regs` (the saved user register set, at the top of the thread's kernel stack, roughly 16 KB) and calls `el0_svc()` (the arm64 C entry point for system calls).
+- The dispatcher indexes `sys_call_table` (the array of handler functions). Handlers are defined with `SYSCALL_DEFINEn()` (the macro that declares a syscall taking n arguments).
+- Failures return a negative errno such as `-EFAULT` in `x0`; libc turns it into `-1` plus `errno`. The return is `eret`.
+- x86-64 is the same shape: `syscall` instruction, number in `rax`, entry at `entry_SYSCALL_64`, return with `sysret`.
+- `clock_gettime()` runs entirely in user space through the **vDSO** (a small kernel-provided library mapped into every process, reading a kernel-updated time page under a seqlock, Chapter 2).
+
+**Bridge from the VMM side.** When your VMM calls `ioctl(vcpu_fd, KVM_RUN, 0)`, the dispatcher calls the `ioctl` handler. It finds the `struct file` for `vcpu_fd` and calls that file's `unlocked_ioctl` hook (the driver's ioctl function in `struct file_operations`, the table of methods every open file has). For a vCPU fd that is `kvm_vcpu_ioctl()`, where the vCPU run loop lives (Chapter 4). A pending signal makes `KVM_RUN` return `-EINTR` at the exit-work step: the mechanism your VMM uses to kick a vCPU thread out of the guest.
 
 ## 3.2 Touching user memory safely
 
-A syscall's pointer arguments are user virtual addresses. The kernel must not dereference them directly, for three reasons:
+**The concept.** A syscall's pointer arguments are user virtual addresses. The kernel must not dereference them directly, for three reasons:
 
 - **They may be malicious.** A pointer into kernel memory would let a caller read or overwrite the kernel.
-- **They may be unmapped or not yet faulted in.** The access may need a page fault (and therefore sleep) or may simply be invalid.
-- **Hardware blocks it.** arm64 **PAN** (Privileged Access Never) and x86 **SMAP** make a plain kernel access to user memory fault, so exploits can't trick the kernel into using user-controlled data.
+- **They may be unmapped or not yet faulted in.** The access may need a page fault (and therefore sleep), or may simply be invalid.
+- **Hardware blocks it.** Arm **PAN** (Privileged Access Never) and x86 **SMAP** make a plain kernel access to user memory fault, so an exploit can't trick the kernel into using user-controlled data by accident.
 
-So all user access goes through a handful of helpers:
+So every kernel funnels user access through a few copy helpers that (1) check the range lies in user space, (2) briefly lift the PAN/SMAP block, and (3) recover cleanly if the access faults. Windows drivers do the same with `ProbeForRead` inside a structured-exception `__try` block.
+
+Two rules follow, in any OS:
+
+- **User copies may sleep**, because the page fault may need to read from disk or allocate memory. Never copy while holding a spinlock or in interrupt context.
+- **Copy once, validate the copy.** If you read a length from user memory, check it, then read it again to use it, another thread can change it in between: a **double fetch** (a TOCTOU bug, "time of check to time of use"). Copy the whole struct into kernel memory and work only on the copy.
+
+**In Linux.**
 
 - `copy_from_user(dst, src, n)` / `copy_to_user(dst, src, n)` (copy a buffer; return the number of bytes **not** copied, 0 on success).
 - `get_user(x, ptr)` / `put_user(x, ptr)` (move a single scalar; return 0 or `-EFAULT`).
-- `access_ok(ptr, n)` (check that the range is entirely in user space; the copy helpers already call it).
+- `access_ok(ptr, n)` (check the range is entirely in user space; the copy helpers already call it).
 
 **How a bad pointer becomes `-EFAULT`.** The few instructions inside these helpers that touch user memory are listed in the **exception table** (a kernel table of "if this instruction faults, jump to this fix-up address" pairs). The page-fault handler consults it when nothing else can resolve the fault:
 
@@ -89,16 +113,22 @@ flowchart TD
     class OOPS bad
 ```
 
-**Figure 3.2: Yellow boxes are checks. A user copy either succeeds (possibly after sleeping on a page fault) or fails cleanly through the exception table. Only a raw dereference of a user pointer can crash the kernel. On any non-zero return the driver returns `-EFAULT`.**
+**Figure 3.2: Yellow boxes are checks. A user copy either succeeds (possibly after sleeping on a page fault) or fails cleanly through the exception table. Only a raw dereference of a user pointer can crash the kernel. On any non-zero return the driver returns `-EFAULT`.** (A VMA is one mapped range of the process's address space; Chapter 1.)
 
-Two rules fall out of Figure 3.2:
-
-- **User copies may sleep**, because the page fault may need to read from disk or allocate memory. Never call them while holding a spinlock or in interrupt context.
-- **Copy once, validate the copy.** If you read a length from user memory, check it, then read it again to use it, another thread can change it in between: a **double fetch** (a TOCTOU bug, "time of check to time of use"). Copy the whole struct into kernel memory and work only on the copy.
-
-**Bridge:** when KVM emulates an MMIO access or reads a guest page table, it reads guest RAM through your VMM's mapping with the same user-copy helpers. If the guest page hasn't been touched yet, that copy takes the "fault the page in" branch of Figure 3.2. That's the same path that makes your migration code's dirty tracking and userfaultfd work (Chapter 1).
+**Bridge:** when KVM emulates an MMIO access or reads a guest page table, it reads guest RAM through your VMM's mapping with the same user-copy helpers. If the guest page hasn't been touched yet, that copy takes the "fault the page in" branch of Figure 3.2, exactly as if your VMM had touched the page itself.
 
 ## 3.3 Choosing a mechanism
+
+**The concept.** An OS offers several channels across the boundary. Pick by who calls, how often, and what flows:
+
+- **A new system call** for a system-wide feature not tied to any device. It's permanent and has the highest review bar.
+- **A command on a device handle** for controlling one device or object. Windows calls it `DeviceIoControl`, macOS uses IOKit user-client methods, Unix calls it `ioctl`.
+- **Stream reads and writes** on a handle for byte streams and events.
+- **Shared memory** for high-rate data with no syscall per item. The other side is untrusted, and memory ordering is your problem.
+- **Pollable wakeup handles** for "something changed, go look", composable with one wait-for-many call (`epoll`, `kqueue`, Windows I/O completion ports).
+- **A filesystem view of kernel objects** for simple attributes, one value per file.
+
+**In Linux.**
 
 | Mechanism | Good for | Watch out for |
 | --- | --- | --- |
@@ -117,19 +147,17 @@ The pattern that wins most device questions is **"an fd per object, ioctls for c
 
 ## 3.4 ioctl ABI design
 
-An **ioctl** (I/O control) is a catch-all syscall: `ioctl(fd, cmd, arg)` hands a command number and one argument (usually a pointer to a struct) to the driver behind `fd`. Because it's a free-form channel, all the ABI discipline is on you.
+**The concept.** A device-control command hands a command number and one argument (usually a pointer to a struct) to the driver behind a handle. Because it's a free-form channel, all the ABI discipline is on the interface designer. The struct crosses a boundary between programs built at different times, possibly for 32-bit and 64-bit, so its layout must be identical for all of them, and it must be able to grow.
 
-**Command numbers.** Build them with `_IO`, `_IOR`, `_IOW`, `_IOWR` (macros that pack a direction, the argument's size, a "magic" type byte and a command number into 32 bits). `KVM_RUN` is `_IO(KVMIO, 0x80)` with `KVMIO = 0xAE`. Because the size is encoded, growing a struct silently changes the command number.
+The rules, true for any OS:
 
-**The rules** (from the [ioctl guide](https://docs.kernel.org/driver-api/ioctl.html) plus standard practice):
-
-1. Fixed-width types only (`__u32`, `__u64`). No `long`, no raw pointers, no enums, no bitfields.
-2. Carry pointers as `__u64` and convert with `u64_to_user_ptr()` (turn a `__u64` into a `void __user *`). The struct then has one layout for 32-bit and 64-bit callers.
-3. No implicit padding. Order members by size or add explicit reserved fields; check with `pahole`. (On 32-bit x86 a `__u64` is only 4-byte aligned, so padding differs.)
-4. Return `-ENOTTY` for an unknown command.
-5. Never copy uninitialized kernel memory to user space: zero the buffer first. Leaked stack or heap bytes help defeat KASLR.
+1. **Fixed-width types only.** No `long` (its size differs between 32- and 64-bit), no raw pointers, no enums, no bitfields.
+2. **Carry pointers as 64-bit integers,** so the struct has one layout for every caller.
+3. **No implicit padding.** Order members by size or add explicit reserved fields. Padding differs between ABIs, and uninitialized padding leaks kernel memory.
+4. **Fail unknown commands with a distinct error.**
+5. **Never copy uninitialized kernel memory out.** Zero the buffer first: leaked stack or heap bytes help defeat address-space randomization (KASLR).
 6. **Reject non-zero unknown flags and reserved fields today**, so those bits are free to mean something tomorrow.
-7. To change meaning, add a new command number and keep the old one working.
+7. **To change meaning, add a new command** and keep the old one working.
 
 Rule 6 is the one interviewers probe. Here's why it matters:
 
@@ -145,7 +173,13 @@ flowchart LR
     class BAD bad
 ```
 
-**Figure 3.3: Evolving an ioctl. Because v1 rejected unknown flags, every combination of old and new app and kernel either works or fails loudly. A v1 that ignored flags would make the new app silently misbehave on old kernels.**
+**Figure 3.3: Evolving an interface. Because v1 rejected unknown flags, every combination of old and new app and kernel either works or fails loudly. A v1 that ignored flags would make the new app silently misbehave on old kernels.**
+
+**In Linux.**
+
+- **Command numbers** are built with `_IO`, `_IOR`, `_IOW`, `_IOWR` (macros that pack a direction, the argument's size, a "magic" type byte and a command number into 32 bits). `KVM_RUN` is `_IO(KVMIO, 0x80)` with `KVMIO = 0xAE`. Because the size is encoded, growing a struct silently changes the command number. (Windows' `CTL_CODE` macro packs similar fields.)
+- Types are `__u32`, `__u64`. Pointers travel as `__u64` and are converted with `u64_to_user_ptr()` (turn a `__u64` into a `void __user *`). Check padding with `pahole`; on 32-bit x86 a `__u64` is only 4-byte aligned, so padding differs.
+- Unknown commands return `-ENOTTY`.
 
 Compilable version: [`code/kernel/demo_ioctl.c`](../code/kernel/demo_ioctl.c). Notice the single `copy_from_user()`, the flag check, the bounded length and the zeroed buffer.
 
@@ -220,7 +254,7 @@ module_misc_device(demo_misc);
 
 ## 3.5 Shared-memory rings
 
-A syscall per event is too slow at high rates (millions of packets, frames or I/O requests a second). The fix always has the same shape: map one region into both sides, pass items through a ring with two indices, and use a syscall only to sleep or wake.
+**The concept.** A syscall per event is too slow at high rates (millions of packets, frames or I/O requests a second). The fix always has the same shape: map one region into both sides, pass items through a ring with two indices, and use a syscall only to sleep or wake.
 
 ![Figure 3.4: A shared ring with free-running indices](../figures/fig-3-4-shared-ring.svg)
 
@@ -228,27 +262,35 @@ A syscall per event is too slow at high rates (millions of packets, frames or I/
 
 How it works:
 
-1. **Producer:** if `head − tail < size`, write the entry into `slot[head & (size − 1)]`, then publish with `smp_store_release(&head, head + 1)`.
-2. **Consumer:** `h = smp_load_acquire(&head)`; while `tail != h`, read `slot[tail & (size − 1)]`, then `smp_store_release(&tail, tail + 1)` to hand the slot back.
-3. **Wakeups:** if the consumer finds the ring empty it sleeps on an fd (eventfd, `poll`). The producer signals only when the ring goes from empty to non-empty, so a burst costs one wakeup.
+1. **Producer:** if `head − tail < size`, write the entry into `slot[head & (size − 1)]`, then publish with a **release store** of `head + 1` (Chapter 2: everything written before it becomes visible first).
+2. **Consumer:** **acquire-load** `head`; while `tail != head`, read `slot[tail & (size − 1)]`, then release-store `tail + 1` to hand the slot back.
+3. **Wakeups:** if the consumer finds the ring empty, it sleeps on a pollable handle. The producer signals only when the ring goes from empty to non-empty, so a burst costs one wakeup.
+
+**Security rule for the kernel side:** everything user space wrote is hostile and may change at any moment. Read each user-written index exactly once, bounds-check it, and never read it again (the double-fetch rule from section 3.2, applied to shared memory).
 
 Naming varies: the kernel's circular-buffer doc calls the producer's index `head`, while io_uring calls it `tail`. Say "producer index" and "consumer index" in an interview to avoid confusion.
 
-Rings you know:
+**In Linux.** Producer and consumer use `smp_store_release()` / `smp_load_acquire()`; the kernel reads a user-written index once with `READ_ONCE()`. Rings you know:
 
-- **io_uring:** a submission ring (user → kernel) and a completion ring (kernel → user).
+- **io_uring:** a submission ring (user → kernel) and a completion ring (kernel → user). Windows 11 added a similar interface, IoRing.
 - **`kvm_run`:** one shared page per vCPU (mmap of the vCPU fd at offset 0) that carries exit details both ways, one exit at a time.
-- **KVM dirty ring:** kernel → user, one per vCPU, with acquire/release on the entry flags.
-- **virtqueue:** guest ↔ host, the same pattern across a VM boundary.
+- **virtqueue:** guest ↔ host, the same pattern across a VM boundary. The driver produces into the *available* ring, the device into the *used* ring.
 - **perf ring buffer:** kernel → user sampling data.
-
-**Security rule for the kernel side:** everything user space wrote is hostile and may change at any moment. Read each user-written index once with `READ_ONCE()`, bounds-check it, and never read it again (the double-fetch rule from 3.2, applied to shared memory).
 
 ## 3.6 Event notification: eventfd and epoll
 
-An **eventfd** is a 64-bit counter behind a file descriptor. `write(efd, &n, 8)` adds `n`; `read(efd, &v, 8)` returns the count and resets it to 0 (or blocks if it's 0). It works with `poll` / `epoll`, and the kernel can signal one directly with `eventfd_signal()` (the in-kernel equivalent of writing 1).
+**The concept.** A process that serves many sources (sockets, devices, timers, other threads) needs **one call that sleeps until any of them is ready**. The OS gives each source a waitable handle and a readiness mechanism:
 
-**epoll** lets one thread wait on many fds. Underneath, every pollable file has a **wait queue** (a list of sleepers to wake when the file's state changes). `epoll` hooks a callback into each watched file's wait queue; when it fires, the file goes on epoll's ready list and the thread in `epoll_wait()` wakes.
+- Each kernel object keeps a **list of waiters** to wake when its state changes.
+- A wait-for-many facility registers a callback on every watched object; when one fires, the object goes on a ready list and the sleeping thread wakes.
+- A tiny **counter object** lets one thread (or the kernel) poke another through the same mechanism. Multiple pokes coalesce into one wakeup.
+
+Linux has `epoll`, BSD and macOS have `kqueue`, Windows has I/O completion ports (which deliver completions rather than readiness).
+
+**In Linux.**
+
+- An **eventfd** is a 64-bit counter behind a file descriptor. `write(efd, &n, 8)` adds `n`; `read(efd, &v, 8)` returns the count and resets it to 0 (or blocks if it's 0). The kernel can signal one directly with `eventfd_signal()` (the in-kernel equivalent of writing 1).
+- **epoll** hooks a callback into each watched file's **wait queue** (the list of sleepers to wake when the file's state changes). When it fires, the file goes on epoll's ready list and the thread in `epoll_wait()` wakes.
 
 You've used both from the VMM side. Here is what happens underneath an ioeventfd kick:
 
@@ -322,49 +364,71 @@ Output: `woke once, counter = 3`. That coalescing is the point: a notification m
 
 Two related fds: a **timerfd** makes a timer pollable, and a **pidfd** is a race-free handle to a process (it can't be confused with a later process that reuses the same PID).
 
-## 3.7 sysfs, uevents and the stability rule
+## 3.7 Exposing kernel objects, and the stability rule
+
+**The concept.** User space needs to discover devices, read their attributes and hear about hotplug. OSes do it with three pieces:
+
+- **A browsable tree of kernel objects** with their properties. macOS has the I/O Registry (`ioreg`); Linux has sysfs.
+- **Hotplug events** broadcast when a device appears, changes or goes away, so a user-space daemon can create device nodes, load firmware and set permissions.
+- **A stability promise.** Once an app depends on something it can observe, changing it breaks the app. So debugging interfaces live somewhere explicitly unstable.
+
+**In Linux.**
 
 - **sysfs** (`/sys`) exposes kernel objects (devices, drivers, buses) as directories, with one text value per attribute file. A driver fills an attribute with `sysfs_emit()` (the bounded printf for sysfs show functions). Each attribute is documented under `Documentation/ABI`.
-- **uevents** are netlink messages the kernel broadcasts when a device appears, changes or goes away. `udev` (or a device's own hotplug daemon) listens and creates `/dev` nodes, loads firmware, or sets permissions.
+- **uevents** are netlink messages the kernel broadcasts on hotplug. `udev` (or a device's own hotplug daemon) listens and acts on them.
 - **netlink** is a socket-based, message-oriented interface used for networking config and multicast notifications. It's richer than sysfs and more work to parse.
-- **The rule:** anything user space can observe and come to depend on is ABI, and the kernel reverts changes that break it ("we don't break user space"). So experiments go in debugfs, and a new interface exposes the minimum surface that solves the problem.
+- **The rule:** anything user space can observe and come to depend on is ABI, and the kernel reverts changes that break it ("we don't break user space"). Experiments go in debugfs, and a new interface exposes the minimum surface that solves the problem.
 
 ## 3.8 Designing an interface in an interview
 
-Work through these out loud:
+**The concept.** Work through these out loud. None of them is Linux-specific:
 
-1. **Callers:** who calls it, how often, at what privilege? That picks the mechanism (3.3).
-2. **Object model:** what does the fd represent? Tie kernel state to the fd so `close()` or a crash cleans up.
-3. **Control vs. data:** ioctls for setup, a ring or `read()` for the hot path.
-4. **Blocking:** how does a caller wait? Support `poll` so it composes with `epoll`.
+1. **Callers:** who calls it, how often, at what privilege? That picks the mechanism (section 3.3).
+2. **Object model:** what does the handle represent? Tie kernel state to the handle so closing it, or the process crashing, cleans up.
+3. **Control vs. data:** commands for setup, a ring or `read()` for the hot path.
+4. **Blocking:** how does a caller wait? Make it pollable so it composes with the wait-for-many call.
 5. **Evolution:** flags, reserved fields, size-versioned structs, and a capability query.
-6. **Security:** check permission at `open()` (who may open the device node) and per call; validate every field; copy once; leak nothing.
-7. **Failure:** which errno for each case, what a partial success looks like, 32-bit callers.
-8. **Testing:** a selftest under `tools/testing/selftests`, and syzkaller fuzzing of the ioctl surface.
+6. **Security:** check permission when the handle is opened and on each call; validate every field; copy once; leak nothing.
+7. **Failure:** which error for each case, what a partial success looks like, 32-bit callers.
+8. **Testing:** functional tests plus fuzzing of the command surface.
 
-**Worked example: "Stream frames from a camera sensor to an app."** A char device; `open()` returns an fd per session. A `SET_FORMAT` ioctl with a flags-checked struct configures it. The app `mmap`s a pool of frame buffers plus a ring of filled-buffer indices; the driver's IRQ handler fills a buffer via DMA, pushes its index with a release store, and wakes the fd's wait queue, so `poll` / `epoll` returns. The app returns buffers through the consumer index. `close()` stops DMA before freeing buffers (Chapter 2's "cancel async work first"). V4L2 and DRM are the real-world versions; name them as prior art.
+**In Linux.** Permission is checked at `open()` of the device node and per call; tests go under `tools/testing/selftests`, and syzkaller fuzzes the ioctl surface.
+
+**Worked example: "Stream frames from a camera sensor to an app."**
+
+- A char device; `open()` returns an fd per session.
+- A `SET_FORMAT` ioctl with a flags-checked struct configures it.
+- The app `mmap`s a pool of frame buffers plus a ring of filled-buffer indices.
+- The driver's IRQ handler fills a buffer via DMA, pushes its index with a release store, and wakes the fd's wait queue, so `poll` / `epoll` returns. The app returns buffers through the consumer index.
+- `close()` stops DMA before freeing buffers (Chapter 2's "cancel async work first").
+
+V4L2 and DRM are the real-world versions; name them as prior art.
 
 ## Self-test
 
-1. Walk through what happens between `svc #0` and the return to user space.
+1. Why can't user code just jump into the kernel's syscall handler?
+   <details><summary>Answer</summary>The only way to raise privilege is a trap instruction, and the CPU then jumps to an entry point the kernel registered at boot. User code chooses the call number, never the address.</details>
+2. Why do Go programs trap directly into Linux but call through `libSystem` on macOS?
+   <details><summary>Answer</summary>Linux keeps syscall numbers stable as its ABI. macOS (and Windows, through <code>ntdll</code>) only promise a stable library; the raw numbers may change between releases.</details>
+3. Walk through what happens between `svc #0` and the return to user space on Linux arm64.
    <details><summary>Answer</summary>Trap to EL1, save registers to <code>pt_regs</code>, look up the handler in <code>sys_call_table</code> by the number in <code>x8</code>, run it in process context, put the result (or <code>-errno</code>) in <code>x0</code>, handle pending signals and rescheduling, restore registers, <code>eret</code>.</details>
-2. Why does `KVM_RUN` return `-EINTR` when your VMM sends a signal to the vCPU thread?
+4. Why does `KVM_RUN` return `-EINTR` when your VMM sends a signal to the vCPU thread?
    <details><summary>Answer</summary>The run loop checks for pending signals and leaves the guest; the syscall exit path then delivers the signal. KVM reports the early exit as <code>-EINTR</code>.</details>
-3. Why can't `copy_from_user()` run under a spinlock?
+5. Why can't `copy_from_user()` run under a spinlock?
    <details><summary>Answer</summary>It can take a page fault, and faulting the page in may sleep.</details>
-4. What stops a bad user pointer passed to `copy_from_user()` from crashing the kernel?
+6. What stops a bad user pointer passed to `copy_from_user()` from crashing the kernel?
    <details><summary>Answer</summary><code>access_ok()</code> rejects kernel addresses, and if the user address is unmapped, the fault handler finds the faulting instruction in the exception table and jumps to a fix-up that returns "bytes not copied". The driver then returns <code>-EFAULT</code>.</details>
-5. What is a double fetch, and how do you avoid it?
-   <details><summary>Answer</summary>Reading the same user memory twice, so it can change between the check and the use. Copy it once into kernel memory and use only the copy; for shared rings, <code>READ_ONCE()</code> each index once.</details>
-6. Why carry pointers as `__u64` in an ioctl struct?
+7. What is a double fetch, and how do you avoid it?
+   <details><summary>Answer</summary>Reading the same user memory twice, so it can change between the check and the use. Copy it once into kernel memory and use only the copy; for shared rings, read each index once.</details>
+8. Why carry pointers as 64-bit integers in an ioctl struct?
    <details><summary>Answer</summary>So the layout is identical for 32-bit and 64-bit callers and no compat translation is needed.</details>
-7. Why must v1 of an ioctl reject non-zero flags?
-   <details><summary>Answer</summary>So a newer app using a new flag on an old kernel gets <code>-EINVAL</code> and can fall back, instead of the flag being silently ignored. It's what makes the bits safe to assign later.</details>
-8. What does an unknown ioctl return?
-   <details><summary>Answer</summary><code>-ENOTTY</code>.</details>
-9. In a shared ring, why do the indices run freely instead of wrapping at the ring size?
-   <details><summary>Answer</summary>With a power-of-two size you mask on access, and <code>head − tail</code> gives the fill level directly, so full and empty are distinguishable without wasting a slot.</details>
-10. How does ioeventfd save an exit to user space?
+9. Why must v1 of an interface reject non-zero flags?
+   <details><summary>Answer</summary>So a newer app using a new flag on an old kernel gets an error and can fall back, instead of the flag being silently ignored. It's what makes the bits safe to assign later.</details>
+10. What does an unknown ioctl return on Linux?
+    <details><summary>Answer</summary><code>-ENOTTY</code>.</details>
+11. In a shared ring, why do the indices run freely instead of wrapping at the ring size?
+    <details><summary>Answer</summary>With a power-of-two size you mask on access, and <code>head − tail</code> gives the fill level directly, so full and empty are distinguishable without wasting a slot.</details>
+12. How does ioeventfd save an exit to user space?
     <details><summary>Answer</summary>KVM matches the guest's doorbell write in the kernel, signals the eventfd, and resumes the guest. A vhost worker or a VMM I/O thread sleeping in <code>epoll</code> handles it.</details>
-11. Why is `kvm_run` mapped rather than copied?
+13. Why is `kvm_run` mapped rather than copied?
     <details><summary>Answer</summary>Exit details are exchanged on every exit; shared memory avoids copying them through each <code>KVM_RUN</code> call.</details>

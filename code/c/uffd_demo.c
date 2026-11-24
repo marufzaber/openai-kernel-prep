@@ -32,7 +32,7 @@ static void *fault_handler(void *arg)
 		if (msg.event != UFFD_EVENT_PAGEFAULT)
 			continue;
 
-		/* "Fetch" the page. A postcopy destination asks the source here. */
+		/* "Fetch" the page. A lazy loader reads it from a snapshot file here. */
 		memset(src, 'A' + served++, page_size);
 
 		struct uffdio_copy copy = {
