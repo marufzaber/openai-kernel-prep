@@ -24,7 +24,7 @@ public:
     // All or nothing: returns false and changes nothing if the balance is short.
     bool cost(long now, long amount) {
         expire_until(now);
-        if (amount > balance_) return false;
+        if (amount < 0 || amount > balance_) return false;
         balance_ -= amount;
         while (amount > 0) {
             Grant g = grants_.top();
@@ -70,4 +70,8 @@ int main() {
     assert(c.balance(41) == 9);                  // and unchanged
     assert(c.cost(41, 9) && c.balance(41) == 0);
     assert(!c.cost(50, 1));
+
+    c.add(60, 5, 100);
+    assert(!c.cost(60, -5) && c.balance(60) == 5);   // a negative cost can't mint credit
+    assert(!c.cost(61, 10) && c.cost(61, 5));
 }

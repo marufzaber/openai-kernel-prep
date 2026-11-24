@@ -31,8 +31,10 @@ static std::optional<std::string> normalize(const std::string& path) {
 // Replace the longest linked prefix, again and again, until no link applies.
 static std::optional<std::string> resolve(std::string path, const Links& links) {
     std::set<std::string> seen;
-    for (;;) {
-        if (!seen.insert(path).second) return std::nullopt;  // same path twice: a cycle
+    for (int hops = 0;; hops++) {
+        // Same path twice is a cycle. A link that grows the path (/a -> /a/b) never repeats
+        // a path, so also cap the links followed, as Linux does (ELOOP after 40).
+        if (!seen.insert(path).second || hops > 40) return std::nullopt;
         bool replaced = false;
         // Candidate prefixes, longest first: the whole path, then each parent directory.
         for (size_t end = path.size(); end > 0; end = path.rfind('/', end - 1)) {
@@ -77,4 +79,5 @@ int main() {
     assert(*cd("/foo/bar", "baz", "/h",
                {{"/foo/bar", "/abc"}, {"/foo/bar/baz", "/xyz"}}) == "/xyz");   // longest wins
     assert(!cd("/", "a", "/h", {{"/a", "/b"}, {"/b", "/a"}}));                // cycle
+    assert(!cd("/", "a", "/h", {{"/a", "/a/b"}}));                            // grows forever
 }

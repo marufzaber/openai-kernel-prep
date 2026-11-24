@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="500" viewBox="0 0 960 500" font-family="Helvetica, Arial, sans-serif">
+  <rect width="960" height="500" fill="#ffffff"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/>
+    </marker>
+  </defs>
+  <text x="20" y="30" font-size="18" font-weight="bold" fill="#222">dm-verity: a hash tree over a 4 GB read-only image (4 KB blocks, SHA-256)</text>
+
+  <!-- level labels -->
+  <g font-size="13" fill="#444">
+    <text x="20" y="82">Root hash</text><text x="20" y="98" fill="#777">32 bytes, signed</text>
+    <text x="20" y="172">Level 2</text><text x="20" y="188" fill="#777">1 hash block</text>
+    <text x="20" y="262">Level 1</text><text x="20" y="278" fill="#777">64 hash blocks</text>
+    <text x="20" y="352">Level 0</text><text x="20" y="368" fill="#777">8,192 hash blocks (32 MB)</text>
+    <text x="20" y="442">Data</text><text x="20" y="458" fill="#777">1,048,576 blocks (4 GB)</text>
+  </g>
+
+  <!-- root -->
+  <rect x="470" y="62" width="150" height="40" rx="4" fill="#fde9c8" stroke="#c9a227" stroke-width="2"/>
+  <text x="545" y="87" font-size="14" text-anchor="middle" font-weight="bold" fill="#222">root hash</text>
+  <text x="700" y="80" font-size="13" fill="#555">in signed boot metadata</text>
+  <text x="700" y="96" font-size="13" fill="#555">(Android: vbmeta)</text>
+
+  <!-- level 2 -->
+  <rect x="470" y="152" width="150" height="40" fill="#dbe8f6" stroke="#555"/>
+  <text x="545" y="177" font-size="13" text-anchor="middle" fill="#222">64 hashes</text>
+  <line x1="545" y1="104" x2="545" y2="150" stroke="#555"/>
+
+  <!-- level 1 -->
+  <g font-size="13" text-anchor="middle" fill="#222">
+    <rect x="250" y="242" width="130" height="40" fill="#dbe8f6" stroke="#555"/><text x="315" y="267">128 hashes</text>
+    <rect x="480" y="242" width="130" height="40" fill="#dbe8f6" stroke="#c0392b" stroke-width="2"/><text x="545" y="267">128 hashes</text>
+    <text x="700" y="267" fill="#777">... 64 blocks</text>
+  </g>
+  <line x1="510" y1="192" x2="315" y2="240" stroke="#555"/>
+  <line x1="545" y1="192" x2="545" y2="240" stroke="#555"/>
+  <line x1="590" y1="192" x2="690" y2="250" stroke="#999" stroke-dasharray="4 3"/>
+
+  <!-- level 0 -->
+  <g font-size="13" text-anchor="middle" fill="#222">
+    <rect x="230" y="332" width="130" height="40" fill="#dbe8f6" stroke="#555"/><text x="295" y="357">128 hashes</text>
+    <rect x="480" y="332" width="130" height="40" fill="#dbe8f6" stroke="#c0392b" stroke-width="2"/><text x="545" y="357">128 hashes</text>
+    <text x="720" y="357" fill="#777">... 8,192 blocks</text>
+  </g>
+  <line x1="315" y1="282" x2="295" y2="330" stroke="#555"/>
+  <line x1="545" y1="282" x2="545" y2="330" stroke="#555"/>
+  <line x1="590" y1="282" x2="700" y2="340" stroke="#999" stroke-dasharray="4 3"/>
+
+  <!-- data -->
+  <g font-size="13" text-anchor="middle" fill="#222">
+    <rect x="230" y="422" width="60" height="40" fill="#eeeeee" stroke="#555"/><text x="260" y="447">4 KB</text>
+    <rect x="300" y="422" width="60" height="40" fill="#eeeeee" stroke="#555"/><text x="330" y="447">4 KB</text>
+    <rect x="480" y="422" width="130" height="40" fill="#f9d6d2" stroke="#c0392b" stroke-width="2"/><text x="545" y="440">block being</text><text x="545" y="456">read</text>
+    <text x="720" y="447" fill="#777">... 1M blocks</text>
+  </g>
+  <line x1="275" y1="372" x2="260" y2="420" stroke="#555"/>
+  <line x1="315" y1="372" x2="330" y2="420" stroke="#555"/>
+  <line x1="545" y1="372" x2="545" y2="420" stroke="#555"/>
+
+  <!-- verification path -->
+  <path d="M625,442 C700,430 700,380 625,360" fill="none" stroke="#c0392b" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M625,350 C700,330 700,290 625,270" fill="none" stroke="#c0392b" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M625,260 C700,240 700,200 625,180" fill="none" stroke="#c0392b" stroke-width="2" marker-end="url(#a)"/>
+  <path d="M625,170 C700,150 700,110 625,90" fill="none" stroke="#c0392b" stroke-width="2" marker-end="url(#a)"/>
+  <rect x="770" y="300" width="175" height="120" rx="6" fill="#fdf2f0" stroke="#c0392b"/>
+  <text x="782" y="324" font-size="13" font-weight="bold" fill="#c0392b">On each read</text>
+  <text x="782" y="344" font-size="13" fill="#222">hash the block; it must</text>
+  <text x="782" y="362" font-size="13" fill="#222">match its parent's entry,</text>
+  <text x="782" y="380" font-size="13" fill="#222">up to the root. Verified</text>
+  <text x="782" y="398" font-size="13" fill="#222">hash blocks are cached.</text>
+</svg>

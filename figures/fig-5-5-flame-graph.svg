@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="440" viewBox="0 0 960 440" font-family="Helvetica, Arial, sans-serif">
+  <rect width="960" height="440" fill="#ffffff"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333"/>
+    </marker>
+  </defs>
+  <text x="20" y="30" font-size="18" font-weight="bold" fill="#222">Reading a CPU flame graph (1% of samples = 8 px)</text>
+  <g font-size="13" text-anchor="middle" stroke="#ffffff" stroke-width="1">
+    <!-- level 0 -->
+    <rect x="80" y="330" width="800" height="30" fill="#e8a65d"/><text x="480" y="350" stroke="none" fill="#111">all (100%)</text>
+    <!-- level 1 -->
+    <rect x="80" y="298" width="80" height="30" fill="#f2c26b"/><text x="120" y="318" stroke="none" fill="#111">kworker</text>
+    <rect x="160" y="298" width="720" height="30" fill="#e5915a"/><text x="520" y="318" stroke="none" fill="#111">main (90%)</text>
+    <!-- level 2 -->
+    <rect x="160" y="266" width="160" height="30" fill="#f0b45f"/><text x="240" y="286" stroke="none" fill="#111">handle_input (20%)</text>
+    <rect x="320" y="266" width="520" height="30" fill="#ea9f63"/><text x="580" y="286" stroke="none" fill="#111">render_frame (65%)</text>
+    <!-- level 3 -->
+    <rect x="320" y="234" width="360" height="30" fill="#e98d57"/><text x="500" y="254" stroke="none" fill="#111">draw (45%)</text>
+    <rect x="680" y="234" width="144" height="30" fill="#f3c76e"/><text x="752" y="254" stroke="none" fill="#111">layout (18%)</text>
+    <!-- level 4 -->
+    <rect x="320" y="202" width="64" height="30" fill="#f1b866"/><text x="352" y="222" stroke="none" fill="#111">blend</text>
+    <rect x="384" y="202" width="256" height="30" fill="#d9534f"/><text x="512" y="222" stroke="none" fill="#ffffff" font-weight="bold">memcpy (32%)</text>
+  </g>
+  <!-- plateau annotation -->
+  <line x1="512" y1="120" x2="512" y2="198" stroke="#333" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="512" y="96" font-size="14" text-anchor="middle" fill="#222" font-weight="bold">Plateau: wide, nothing on top</text>
+  <text x="512" y="114" font-size="13" text-anchor="middle" fill="#222">memcpy itself was on the CPU in 32% of samples. Optimise here.</text>
+  <!-- y axis -->
+  <line x1="45" y1="360" x2="45" y2="200" stroke="#333" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="30" y="280" font-size="13" fill="#333" text-anchor="middle" transform="rotate(-90 30 280)">stack depth (callee above caller)</text>
+  <!-- width annotation -->
+  <line x1="322" y1="382" x2="838" y2="382" stroke="#333" stroke-width="1.5" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="580" y="402" font-size="13" text-anchor="middle" fill="#222">width = share of samples whose stack contains render_frame (65%)</text>
+  <text x="20" y="430" font-size="13" fill="#555">Left-to-right order is alphabetical at each level, not time. Colours are random. "layout" has nothing on top: it is also hot (18%).</text>
+</svg>

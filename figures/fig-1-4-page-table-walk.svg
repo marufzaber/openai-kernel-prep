@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="490" viewBox="0 0 1000 490" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/></marker>
+  </defs>
+  <rect width="1000" height="490" fill="#fff"/>
+  <text x="500" y="28" text-anchor="middle" font-size="17" font-weight="bold">The walk for 0x7f12_3456_7abc: each level's index picks one entry, which points at the next table</text>
+  <!-- root -->
+  <rect x="15" y="95" width="120" height="62" rx="6" fill="#fff6b8" stroke="#a08a00"/>
+  <text x="75" y="120" text-anchor="middle" font-weight="bold">CR3 /</text>
+  <text x="75" y="140" text-anchor="middle" font-weight="bold">TTBR0_EL1</text>
+  <text x="75" y="178" text-anchor="middle" font-size="13" fill="#444">per-process root</text>
+  <text x="75" y="196" text-anchor="middle" font-size="13" fill="#444">(physical address)</text>
+  <!-- headers -->
+  <g text-anchor="middle">
+    <text x="235" y="62" font-weight="bold">PGD</text><text x="235" y="80" font-size="13" fill="#555">x86 PML4 · arm L0</text>
+    <text x="410" y="62" font-weight="bold">PUD</text><text x="410" y="80" font-size="13" fill="#555">x86 PDPT · arm L1</text>
+    <text x="585" y="62" font-weight="bold">PMD</text><text x="585" y="80" font-size="13" fill="#555">x86 PD · arm L2</text>
+    <text x="760" y="62" font-weight="bold">PTE table</text><text x="760" y="80" font-size="13" fill="#555">x86 PT · arm L3</text>
+    <text x="925" y="62" font-weight="bold">4 KB frame</text><text x="925" y="80" font-size="13" fill="#555">the data</text>
+  </g>
+  <!-- tables -->
+  <g fill="#f6f6f6" stroke="#666">
+    <rect x="170" y="90" width="130" height="250"/>
+    <rect x="345" y="90" width="130" height="250"/>
+    <rect x="520" y="90" width="130" height="250"/>
+    <rect x="695" y="90" width="130" height="250"/>
+    <rect x="870" y="90" width="110" height="250" fill="#eaf6ea" stroke="#3a8a3a"/>
+  </g>
+  <g stroke="#ccc">
+    <line x1="170" y1="115" x2="300" y2="115"/><line x1="170" y1="140" x2="300" y2="140"/><line x1="170" y1="315" x2="300" y2="315"/>
+    <line x1="345" y1="115" x2="475" y2="115"/><line x1="345" y1="140" x2="475" y2="140"/><line x1="345" y1="315" x2="475" y2="315"/>
+    <line x1="520" y1="115" x2="650" y2="115"/><line x1="520" y1="140" x2="650" y2="140"/><line x1="520" y1="315" x2="650" y2="315"/>
+    <line x1="695" y1="115" x2="825" y2="115"/><line x1="695" y1="140" x2="825" y2="140"/><line x1="695" y1="315" x2="825" y2="315"/>
+  </g>
+  <g font-size="13" fill="#777" text-anchor="middle">
+    <text x="235" y="108">[0]</text><text x="235" y="133">[1]</text><text x="235" y="333">[511]</text>
+    <text x="410" y="108">[0]</text><text x="410" y="133">[1]</text><text x="410" y="333">[511]</text>
+    <text x="585" y="108">[0]</text><text x="585" y="133">[1]</text><text x="585" y="333">[511]</text>
+    <text x="760" y="108">[0]</text><text x="760" y="133">[1]</text><text x="760" y="333">[511]</text>
+  </g>
+  <!-- highlighted entries -->
+  <g fill="#fde2df" stroke="#c0392b" stroke-width="1.5">
+    <rect x="170" y="255" width="130" height="25"/>
+    <rect x="345" y="170" width="130" height="25"/>
+    <rect x="520" y="285" width="130" height="25"/>
+    <rect x="695" y="225" width="130" height="25"/>
+    <rect x="870" y="270" width="110" height="25" fill="#fff6b8" stroke="#a08a00"/>
+  </g>
+  <g text-anchor="middle" font-weight="bold">
+    <text x="235" y="273">[254]</text><text x="410" y="188">[72]</text><text x="585" y="303">[418]</text><text x="760" y="243">[359]</text><text x="925" y="288">+0xabc</text>
+  </g>
+  <!-- arrows -->
+  <g stroke="#c0392b" stroke-width="2" fill="none" marker-end="url(#a)">
+    <path d="M135,126 L168,96"/>
+    <path d="M300,267 C322,267 322,96 343,96"/>
+    <path d="M475,182 C497,182 497,96 518,96"/>
+    <path d="M650,297 C672,297 672,96 693,96"/>
+    <path d="M825,237 C847,237 847,96 868,96"/>
+  </g>
+  <!-- captions under tables -->
+  <g text-anchor="middle" font-size="13">
+    <text x="235" y="362">index = bits 47–39</text>
+    <text x="410" y="362">index = bits 38–30</text>
+    <text x="585" y="362">index = bits 29–21</text>
+    <text x="760" y="362">index = bits 20–12</text>
+    <text x="925" y="362">offset = bits 11–0</text>
+    <text x="410" y="382" fill="#1a5e9a">or: entry maps a 1 GB page</text>
+    <text x="585" y="382" fill="#1a5e9a">or: entry maps a 2 MB page</text>
+  </g>
+  <text x="15" y="420">Every table is one 4 KB page of 512 eight-byte entries. Each entry holds the physical address of the next table (or of the final page)</text>
+  <text x="15" y="442">plus flag bits: present, writable, user-accessible, accessed, dirty, no-execute.</text>
+  <text x="15" y="468">A "not present" entry at any level stops the walk and raises a page fault. A huge-page entry stops the walk early (one fewer read).</text>
+</svg>

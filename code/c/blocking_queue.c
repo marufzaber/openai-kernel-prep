@@ -15,6 +15,8 @@ struct bqueue {
 
 static int bq_init(struct bqueue *q, size_t cap)
 {
+	if (cap == 0)                                   /* push would block forever */
+		return -1;
 	q->items = calloc(cap, sizeof(*q->items));
 	if (!q->items)
 		return -1;
@@ -102,6 +104,7 @@ int main(void)
 	pthread_t p[NPROD], c[NCONS];
 	long total = 0;
 
+	assert(bq_init(&q, 0) == -1);
 	assert(bq_init(&q, 8) == 0);
 	for (int i = 0; i < NCONS; i++)
 		pthread_create(&c[i], NULL, consumer, NULL);

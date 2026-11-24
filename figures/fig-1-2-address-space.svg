@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="660" viewBox="0 0 940 660" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="940" height="660" fill="#fff"/>
+  <text x="470" y="28" text-anchor="middle" font-size="17" font-weight="bold">x86-64 address space of one process (48-bit, 4 KB pages); high addresses at the top</text>
+  <g font-family="Menlo, Consolas, monospace" font-size="13" text-anchor="end" fill="#333">
+    <text x="205" y="62">0xffff ffff ffff ffff</text>
+    <text x="205" y="214">0xffff 8000 0000 0000</text>
+    <text x="205" y="278">0x0000 7fff ffff ffff</text>
+    <text x="205" y="636">0x0</text>
+  </g>
+  <!-- kernel half -->
+  <rect x="220" y="50" width="320" height="160" fill="#e6ebf5" stroke="#4a5d86"/>
+  <g text-anchor="middle">
+    <text x="380" y="76" font-weight="bold">Kernel half</text>
+    <text x="380" y="102">kernel code and modules</text>
+    <text x="380" y="126">vmemmap (one struct page per frame)</text>
+    <text x="380" y="150">vmalloc / ioremap area</text>
+    <text x="380" y="174">direct map: all physical RAM</text>
+    <text x="380" y="196" fill="#555" font-size="13">(top to bottom, roughly)</text>
+  </g>
+  <!-- hole -->
+  <rect x="220" y="210" width="320" height="56" fill="#ddd" stroke="#999"/>
+  <text x="380" y="235" text-anchor="middle">non-canonical hole</text>
+  <text x="380" y="255" text-anchor="middle" font-size="13" fill="#444">every access faults</text>
+  <!-- user half -->
+  <rect x="220" y="266" width="320" height="50" fill="#e8f3e8" stroke="#3a8a3a"/>
+  <text x="380" y="296" text-anchor="middle">stack ↓ (main thread)</text>
+  <rect x="220" y="316" width="320" height="34" fill="#fff" stroke="#bbb" stroke-dasharray="4,4"/>
+  <rect x="220" y="350" width="320" height="84" fill="#e8f0fb" stroke="#3b6fb6"/>
+  <text x="380" y="374" text-anchor="middle">mmap area ↓</text>
+  <text x="380" y="396" text-anchor="middle" font-size="13">shared libraries, mmap(), thread stacks,</text>
+  <text x="380" y="416" text-anchor="middle" font-size="13">a VMM's guest RAM</text>
+  <rect x="220" y="434" width="320" height="64" fill="#fff" stroke="#bbb" stroke-dasharray="4,4"/>
+  <text x="380" y="471" text-anchor="middle" fill="#777">unmapped (most of the space)</text>
+  <rect x="220" y="498" width="320" height="38" fill="#fdf1e3" stroke="#c07a26"/>
+  <text x="380" y="522" text-anchor="middle">heap ↑ (brk; small malloc)</text>
+  <rect x="220" y="536" width="320" height="26" fill="#f4ecfa" stroke="#7a4bb0"/>
+  <text x="380" y="554" text-anchor="middle" font-size="13">bss (zero-initialised globals)</text>
+  <rect x="220" y="562" width="320" height="26" fill="#f4ecfa" stroke="#7a4bb0"/>
+  <text x="380" y="580" text-anchor="middle" font-size="13">data (initialised globals)</text>
+  <rect x="220" y="588" width="320" height="28" fill="#f4ecfa" stroke="#7a4bb0"/>
+  <text x="380" y="607" text-anchor="middle" font-size="13">text (program code, read-only)</text>
+  <rect x="220" y="616" width="320" height="22" fill="#ddd" stroke="#999"/>
+  <text x="380" y="632" text-anchor="middle" font-size="13">unmapped: NULL pointers fault</text>
+  <!-- braces / notes -->
+  <path d="M552,52 q10,0 10,10 v58 q0,10 8,10 q-8,0 -8,10 v58 q0,10 -10,10" fill="none" stroke="#4a5d86" stroke-width="1.5"/>
+  <g fill="#222">
+    <text x="580" y="100" font-weight="bold">Kernel half (128 TB)</text>
+    <text x="580" y="122">Identical in every process.</text>
+    <text x="580" y="142">Usable only in kernel mode.</text>
+    <text x="580" y="162">arm64: translated via TTBR1_EL1.</text>
+  </g>
+  <path d="M552,268 q10,0 10,10 v165 q0,10 8,10 q-8,0 -8,10 v165 q0,10 -10,10" fill="none" stroke="#3a8a3a" stroke-width="1.5"/>
+  <g fill="#222">
+    <text x="580" y="400" font-weight="bold">User half (128 TB)</text>
+    <text x="580" y="422">Different in every process.</text>
+    <text x="580" y="442">arm64: translated via TTBR0_EL1.</text>
+    <text x="580" y="462">Each coloured region is one or more</text>
+    <text x="580" y="482">VMAs: see /proc/&lt;pid&gt;/maps.</text>
+  </g>
+</svg>

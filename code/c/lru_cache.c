@@ -45,8 +45,11 @@ static size_t bucket_of(const struct lru *c, uint64_t key)
 
 static struct lru *lru_create(size_t cap)
 {
-	struct lru *c = calloc(1, sizeof(*c));
+	struct lru *c;
 
+	if (cap == 0)                   /* eviction needs at least one entry */
+		return NULL;
+	c = calloc(1, sizeof(*c));
 	if (!c)
 		return NULL;
 	c->cap = cap;
@@ -128,6 +131,7 @@ int main(void)
 	struct lru *c = lru_create(2);
 	uint64_t v;
 
+	assert(lru_create(0) == NULL);               /* capacity 0 is refused */
 	lru_put(c, 1, 10);
 	lru_put(c, 2, 20);
 	assert(lru_get(c, 1, &v) == 0 && v == 10);   /* 1 is now most recent */

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="400" viewBox="0 0 960 400" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#444"/></marker>
+  </defs>
+  <rect width="960" height="400" fill="#fff"/>
+  <text x="235" y="32" text-anchor="middle" font-size="16" font-weight="bold">1. Right after fork(): one shared copy</text>
+  <text x="720" y="32" text-anchor="middle" font-size="16" font-weight="bold">2. Child writes: fault, copy, remap</text>
+  <line x1="480" y1="15" x2="480" y2="385" stroke="#ccc" stroke-width="2"/>
+  <!-- panel 1 -->
+  <rect x="30" y="80" width="170" height="56" rx="6" fill="#e8f0fb" stroke="#3b6fb6"/>
+  <text x="115" y="104" text-anchor="middle" font-weight="bold">parent PTE</text>
+  <text x="115" y="124" text-anchor="middle" fill="#c0392b">read-only</text>
+  <rect x="30" y="200" width="170" height="56" rx="6" fill="#f4ecfa" stroke="#7a4bb0"/>
+  <text x="115" y="224" text-anchor="middle" font-weight="bold">child PTE</text>
+  <text x="115" y="244" text-anchor="middle" fill="#c0392b">read-only</text>
+  <rect x="300" y="138" width="150" height="60" rx="6" fill="#f3f3f3" stroke="#666"/>
+  <text x="375" y="162" text-anchor="middle" font-weight="bold">frame X</text>
+  <text x="375" y="183" text-anchor="middle" font-size="13">mapped twice</text>
+  <g stroke="#444" stroke-width="1.8" marker-end="url(#a)">
+    <line x1="200" y1="108" x2="298" y2="158"/>
+    <line x1="200" y1="228" x2="298" y2="180"/>
+  </g>
+  <text x="30" y="300">Both VMAs still say "writable", so a write</text>
+  <text x="30" y="320">fault here means "copy-on-write", not SIGSEGV.</text>
+  <text x="30" y="350" fill="#444">fork() copied only page tables, not data.</text>
+  <!-- panel 2 -->
+  <rect x="510" y="80" width="170" height="56" rx="6" fill="#e8f0fb" stroke="#3b6fb6"/>
+  <text x="595" y="104" text-anchor="middle" font-weight="bold">parent PTE</text>
+  <text x="595" y="124" text-anchor="middle" fill="#c0392b">read-only</text>
+  <rect x="510" y="200" width="170" height="56" rx="6" fill="#f4ecfa" stroke="#7a4bb0"/>
+  <text x="595" y="224" text-anchor="middle" font-weight="bold">child PTE</text>
+  <text x="595" y="244" text-anchor="middle" fill="#2e7d32">writable</text>
+  <rect x="780" y="78" width="150" height="60" rx="6" fill="#f3f3f3" stroke="#666"/>
+  <text x="855" y="102" text-anchor="middle" font-weight="bold">frame X</text>
+  <text x="855" y="123" text-anchor="middle" font-size="13">mapped once</text>
+  <rect x="780" y="198" width="150" height="60" rx="6" fill="#eaf6ea" stroke="#3a8a3a"/>
+  <text x="855" y="222" text-anchor="middle" font-weight="bold">frame Y (new)</text>
+  <text x="855" y="243" text-anchor="middle" font-size="13">copy of X</text>
+  <g stroke="#444" stroke-width="1.8" marker-end="url(#a)">
+    <line x1="680" y1="108" x2="778" y2="108"/>
+    <line x1="680" y1="228" x2="778" y2="228"/>
+  </g>
+  <text x="510" y="300">do_wp_page() allocated Y, copied X into it,</text>
+  <text x="510" y="320">pointed the child's PTE at Y, flushed the TLB.</text>
+  <text x="510" y="350" fill="#444">The parent's next write finds it is X's only user,</text>
+  <text x="510" y="370" fill="#444">so it just flips its PTE to writable: no copy.</text>
+</svg>

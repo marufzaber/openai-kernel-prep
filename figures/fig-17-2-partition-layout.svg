@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" font-family="Helvetica, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="20" y="30" font-size="18" font-weight="bold" fill="#222">One device's flash (UFS), partitioned. Not to scale.</text>
+<text x="20" y="62" font-size="14" fill="#444">Boot chain: each stage verifies the next; A/B so an update never touches the slot you booted from</text>
+<rect x="20" y="74" width="126" height="64" rx="4" fill="#fde2c4" stroke="#c26a00" stroke-width="1.5"/>
+<text x="83.0" y="102.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">bootloader_a</text>
+<text x="83.0" y="121.0" font-size="13" text-anchor="middle" fill="#333">firmware</text>
+<rect x="152" y="74" width="126" height="64" rx="4" fill="#fde2c4" stroke="#c26a00" stroke-width="1.5"/>
+<text x="215.0" y="102.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">bootloader_b</text>
+<text x="215.0" y="121.0" font-size="13" text-anchor="middle" fill="#333">firmware</text>
+<rect x="284" y="74" width="126" height="64" rx="4" fill="#fde2c4" stroke="#c26a00" stroke-width="1.5"/>
+<text x="347.0" y="102.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">boot_a</text>
+<text x="347.0" y="121.0" font-size="13" text-anchor="middle" fill="#333">kernel + initramfs</text>
+<rect x="416" y="74" width="126" height="64" rx="4" fill="#fde2c4" stroke="#c26a00" stroke-width="1.5"/>
+<text x="479.0" y="102.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">boot_b</text>
+<text x="479.0" y="121.0" font-size="13" text-anchor="middle" fill="#333">kernel + initramfs</text>
+<rect x="548" y="74" width="126" height="64" rx="4" fill="#fde2c4" stroke="#c26a00" stroke-width="1.5"/>
+<text x="611.0" y="102.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">vbmeta_a</text>
+<text x="611.0" y="121.0" font-size="13" text-anchor="middle" fill="#333">signed hashes</text>
+<rect x="680" y="74" width="126" height="64" rx="4" fill="#fde2c4" stroke="#c26a00" stroke-width="1.5"/>
+<text x="743.0" y="102.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">vbmeta_b</text>
+<text x="743.0" y="121.0" font-size="13" text-anchor="middle" fill="#333">signed hashes</text>
+<rect x="812" y="74" width="126" height="64" rx="4" fill="#fff3b0" stroke="#b59a00" stroke-width="1.5"/>
+<text x="875.0" y="102.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">misc</text>
+<text x="875.0" y="121.0" font-size="13" text-anchor="middle" fill="#333">boot-control state</text>
+<text x="20" y="172" font-size="14" fill="#444">Operating system and user data</text>
+<rect x="20" y="184" width="140" height="64" rx="4" fill="#d6e6fa" stroke="#1f5fa8" stroke-width="1.5"/>
+<text x="90.0" y="212.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">system_a</text>
+<text x="90.0" y="231.0" font-size="13" text-anchor="middle" fill="#333">EROFS + dm-verity</text>
+<rect x="166" y="184" width="140" height="64" rx="4" fill="#d6e6fa" stroke="#1f5fa8" stroke-width="1.5"/>
+<text x="236.0" y="212.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">system_b</text>
+<text x="236.0" y="231.0" font-size="13" text-anchor="middle" fill="#333">EROFS + dm-verity</text>
+<rect x="312" y="184" width="128" height="64" rx="4" fill="#d6e6fa" stroke="#1f5fa8" stroke-width="1.5"/>
+<text x="376.0" y="212.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">vendor_a</text>
+<text x="376.0" y="231.0" font-size="13" text-anchor="middle" fill="#333">EROFS + dm-verity</text>
+<rect x="446" y="184" width="128" height="64" rx="4" fill="#d6e6fa" stroke="#1f5fa8" stroke-width="1.5"/>
+<text x="510.0" y="212.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">vendor_b</text>
+<text x="510.0" y="231.0" font-size="13" text-anchor="middle" fill="#333">EROFS + dm-verity</text>
+<rect x="580" y="184" width="340" height="64" rx="4" fill="#d4efd4" stroke="#2e7d32" stroke-width="1.5"/>
+<text x="750.0" y="212.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">userdata</text>
+<text x="750.0" y="231.0" font-size="13" text-anchor="middle" fill="#333">f2fs + fscrypt, read-write</text>
+<rect x="20" y="282" width="18" height="14" fill="#fde2c4" stroke="#c26a00"/>
+<text x="44" y="294" font-size="13" fill="#333">A/B, signed, verified at boot</text>
+<rect x="275" y="282" width="18" height="14" fill="#d6e6fa" stroke="#1f5fa8"/>
+<text x="299" y="294" font-size="13" fill="#333">read-only, verified per block</text>
+<rect x="530" y="282" width="18" height="14" fill="#fff3b0" stroke="#b59a00"/>
+<text x="554" y="294" font-size="13" fill="#333">tiny state, atomic updates</text>
+<rect x="764" y="282" width="18" height="14" fill="#d4efd4" stroke="#2e7d32"/>
+<text x="788" y="294" font-size="13" fill="#333">writable, encrypted</text>
+<text x="20" y="330" font-size="13" fill="#444">Virtual A/B: only one physical copy of system/vendor; during an update the new slot is a copy-on-write snapshot, merged after a good boot.</text>
+<rect x="20" y="348" width="330" height="56" rx="4" fill="#efe3f7" stroke="#7b3fa0" stroke-width="1.5"/>
+<text x="185.0" y="372.0" font-size="14" font-weight="bold" text-anchor="middle" fill="#222">RAM (not flash): pstore / ramoops</text>
+<text x="185.0" y="391.0" font-size="13" text-anchor="middle" fill="#333">last kernel log survives a warm reboot</text>
+</svg>

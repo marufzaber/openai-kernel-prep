@@ -1,28 +1,71 @@
 # Chapter 9: Device and driver model
 
-The OS Engineer posting asks for meaningful kernel work in drivers, core subsystems or platform enablement, and lists hardware bring-up and device trees as nice-to-haves. You don't need to be a driver author. You need to read a driver fluently and reason about probe ordering, interrupts and DMA.
+> **Why it matters:** the OS Engineer posting asks for kernel work in drivers or platform enablement, and the Kernel posting lists high-speed peripherals. You don't need to have written a driver. You need to read one fluently and reason about probe ordering, interrupts, register access and DMA, which is the hardware side of everything your VMM emulates.
 
-## 9.1 Devices, drivers and buses
+## At a glance
 
-- The driver core keeps a list of devices and a list of drivers per **bus** (platform, I2C, SPI, USB, PCI). When a device and driver match, it calls the driver's `probe()`.
-- PCI and USB devices announce themselves. Peripherals inside a system-on-chip can't be discovered, so firmware describes them: a **device tree** on Arm, ACPI tables on PCs.
-- The result is visible in sysfs under `/sys/devices` and `/sys/bus/*/devices`.
+- **Bus, device, driver.** The driver core keeps devices and drivers per bus (platform, PCI, USB, I2C…). When a device's ID matches a driver's table, the core calls the driver's `probe()`; unbinding calls `remove()`.
+- **Discovery:** PCI and USB devices announce themselves. Blocks inside a system-on-chip can't, so the **device tree** describes them: address, interrupt, clocks, and a `compatible` string that picks the driver.
+- **A platform driver's probe** maps registers, gets clocks and IRQs, requests the interrupt *last*, and enables runtime PM. `devm_*` resources are released automatically in reverse order on failure or unbind.
+- **`-EPROBE_DEFER`:** "a supplier I need (clock, regulator, GPIO) isn't registered yet, retry me later". Long deferral chains slow boot.
+- **Interrupts run in two halves.** The hard IRQ handler runs in atomic context (can't sleep): check, acknowledge, return `IRQ_WAKE_THREAD`. A threaded handler or workqueue does the real work and may sleep.
+- **Level vs. edge:** a level interrupt fires until you clear its cause in the device; an edge fires once per transition, so drain everything pending.
+- **MMIO:** device registers mapped into the address space with `ioremap()`. Use `readl()`/`writel()`, never a plain dereference. `writel()` orders your earlier memory writes before it, so a doorbell write can't overtake the descriptor it announces. `_relaxed` variants drop that guarantee.
+- **DMA addresses aren't physical addresses.** Get a `dma_addr_t` from the DMA API, which also handles IOMMU mapping, bounce buffers and cache maintenance.
+- **Coherent vs. streaming DMA:** `dma_alloc_coherent()` for long-lived shared structures (descriptor rings); `dma_map_single()` for one buffer, one transfer, with ownership passing to the device and back.
+- **Non-coherent arm64:** mapping *cleans* CPU cache lines so the device sees your data; unmapping or `dma_sync_single_for_cpu()` *invalidates* them so you don't read stale lines. Touching the buffer while the device owns it is the bug.
+- **IOMMU (SMMU on Arm):** a page table per device, so a device can only DMA into memory mapped for it. It's what makes VFIO passthrough safe and what pKVM uses to keep devices out of guest memory.
+- **PCIe:** config space, BARs (register windows), MSI-X (interrupts as memory writes, one vector per queue), ASPM link power states. **USB:** xHCI host controller, drivers bind to *interfaces*, idle devices autosuspend through runtime PM.
 
-A device-tree node describes hardware, never policy:
+## 9.1 Devices, drivers, buses and the device tree
+
+You've written device models in a VMM: something that owns a register window, raises interrupts and DMAs into guest memory. A Linux driver is the other side of that contract: code that discovers the device, maps its registers and drives it.
+
+The kernel organizes this with three objects:
+
+- **`struct device`** (one piece of hardware the kernel knows about; has a parent, a bus, and power state). Every device appears in sysfs under `/sys/devices/`.
+- **`struct device_driver`** (code that can operate a kind of device; each bus wraps it, e.g. `struct platform_driver`, `struct pci_driver`). It carries a table of IDs it supports.
+- A **bus** (platform, PCI, USB, I2C, SPI) with a `match()` rule. Whenever a device or a driver is registered, the core tries to match the new one against everything on that bus.
+
+```mermaid
+flowchart LR
+  DT["Device tree node<br/>compatible = acme,demo-sensor"] --> PD["platform device<br/>registered at boot"]
+  PCI["PCI enumeration<br/>vendor:device ID"] --> PDEV["pci device"]
+  PD --> M{"Bus match():<br/>ID in driver's<br/>table?"}
+  PDEV --> M
+  DRV["Driver registers<br/>(built in or module load)"] --> M
+  M -- yes --> P["driver probe()"]
+  P -- "0" --> B["Bound: device usable"]
+  P -- "-EPROBE_DEFER" --> R["Retry after another<br/>driver binds"]
+  R --> M
+```
+
+*Figure 9.1: devices and drivers can register in either order; the bus matches them and calls `probe()`. Deferral puts the device back in the queue.*
+
+### The device tree from zero
+
+On a PC, firmware tables (ACPI) and PCI enumeration tell the kernel what hardware exists. On an Arm SoC, most blocks (I2C controllers, a sensor hub, the display engine) sit at fixed addresses and can't be discovered by probing. The **device tree** is a data structure the bootloader hands the kernel (section 7.6) that describes this hardware: a tree of nodes, each with properties.
+
+Bridge: it's the same thing your VMM generates for an arm64 guest. When you build an FDT with a virtio-mmio node, a GIC node and a memory node, you're writing a device tree.
 
 ```dts
 sensor@4a000000 {
-	compatible = "acme,demo-sensor";            /* matched against drivers */
-	reg = <0x4a000000 0x1000>;                  /* register base and size */
-	interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>;
-	clocks = <&clk_periph 12>;
+	compatible = "acme,demo-sensor";            /* which driver: matched against of_device_id */
+	reg = <0x4a000000 0x1000>;                  /* register window: base, size */
+	interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>;  /* GIC interrupt 57, level-triggered */
+	clocks = <&clk_periph 12>;                  /* phandle: clock 12 of the clock controller */
 	power-domains = <&pd_sensors>;
 };
 ```
 
-## 9.2 Anatomy of a driver
+- **`compatible`** chooses the driver. The kernel turns this node into a platform device, and a driver whose `of_device_id` table lists the same string gets probed.
+- **`reg`** and **`interrupts`** become the device's resources; the driver fetches them by index.
+- **`clocks`, `power-domains`, `*-gpios`** are references (phandles) to other nodes. They create probe-order dependencies: the sensor can't probe until the clock controller has.
+- The tree describes hardware, never policy. "This sensor exists at this address" belongs in it; "sample at 100 Hz" doesn't.
 
-This driver compiles against real kernel headers. It shows the four things almost every platform driver does: map registers, get resources, handle an interrupt in two halves, and manage power.
+## 9.2 Anatomy of a platform driver
+
+A **platform driver** handles a device described by the device tree. This one compiles against real kernel headers and shows the four things almost every driver does: map registers, get resources, handle an interrupt in two halves, and manage power (runtime PM is section 7.5).
 
 Compilable version: [`code/kernel/demo_plat.c`](../code/kernel/demo_plat.c)
 
@@ -157,103 +200,306 @@ module_platform_driver(demo_driver);
 MODULE_LICENSE("GPL");
 ```
 
-Points an interviewer will probe:
+How to read it, and what an interviewer will probe:
 
-- **`devm_*`:** device-managed resources are released automatically, in reverse order, when probe fails or the driver unbinds. No error-path `goto` ladder and no leaks.
-- **Order in probe:** set up all state first and request the interrupt late. The handler can run the instant it's registered.
-- **`-EPROBE_DEFER`:** if a supplier (clock, regulator, GPIO controller) isn't registered yet, return this and the core retries the probe later. Deferral chains are a common cause of slow boots.
-- **Review comment to expect:** this sketch reads the device in its interrupt handlers without taking a runtime-PM reference. A production driver must guarantee the device is powered whenever its interrupt can fire.
+- **The match table.** `of_device_id` (the list of device-tree `compatible` strings this driver handles) plus `MODULE_DEVICE_TABLE` (exports it so udev can auto-load the module when a matching device appears).
+- **`devm_*` (device-managed resources).** Each `devm_` call records a cleanup action on the device; on probe failure or unbind they run in reverse order. No error-path `goto` ladder, no leaks, and no `remove()` needed here.
+- **Order in probe.** Set up all state first and request the interrupt late: the handler can run the instant it's registered, and must find initialized state.
+- **`-EPROBE_DEFER`.** `devm_clk_get()` returns it when the clock controller hasn't probed yet. Returning it tells the core to retry this probe after some other driver binds. `/sys/kernel/debug/devices_deferred` lists who's still waiting.
+- **Review comment to expect:** this sketch reads the device in its interrupt handlers without a runtime-PM reference. A production driver must guarantee the device is powered whenever its interrupt can fire.
 
-## 9.3 Interrupts
+## 9.3 Interrupts: top and bottom halves
 
-Path on arm64: the device raises a line, the GIC interrupt controller signals a CPU, the CPU takes an IRQ exception, and the generic IRQ layer looks up the `irq_desc` and runs its flow handler, which calls your handler ([docs](https://docs.kernel.org/core-api/genericirq.html)).
+An **interrupt** is a hardware signal that makes a CPU stop what it's doing and run a handler. On arm64 the path is: the device asserts a line → the **GIC** (the Arm interrupt controller) picks a target CPU → the CPU takes an IRQ exception → the kernel's generic IRQ layer looks up the interrupt's descriptor and calls every handler registered on it ([docs](https://docs.kernel.org/core-api/genericirq.html)).
 
-| Where the work runs | Can sleep | Use for |
-| --- | --- | --- |
-| Primary (hard IRQ) handler | No | Check the source, acknowledge, return `IRQ_WAKE_THREAD` |
-| Threaded handler | Yes | The default home for real work |
-| Workqueue | Yes | Work not tied to one interrupt; can be delayed |
-| Softirq, tasklet | No | High-rate paths in networking and block; avoid in new drivers |
+The handler runs in **atomic context**: it borrowed the CPU from whatever was running, it has no process of its own to put to sleep, and further interrupts on that line are held off. So it must not sleep, take a mutex, allocate with `GFP_KERNEL` or wait for a slow bus. That splits the work in two:
 
-- **Shared lines:** return `IRQ_NONE` when your device didn't raise the interrupt, so other handlers on the line run.
-- **`IRQF_ONESHOT`:** keeps the line masked until the threaded handler finishes. It's required when there's no primary handler to quiet the device.
-- **Level vs. edge:** a level interrupt stays asserted until you clear its cause in the device; forget, and it fires forever. An edge interrupt fires once per transition, so the handler must drain every pending event.
-- **"irq N: nobody cared":** many interrupts arrived and no handler claimed them. The kernel disables the line. It's usually a wrong trigger type or a missed acknowledge.
-- `/proc/interrupts` shows counts per CPU. `/proc/irq/N/smp_affinity` steers an interrupt to chosen CPUs.
+- **Top half (hard IRQ handler):** microseconds. Check that your device raised it, acknowledge it so the line drops, and hand off. Return `IRQ_NONE` (not mine), `IRQ_HANDLED` (done) or `IRQ_WAKE_THREAD` (run my thread).
+- **Bottom half:** the real work, later, in a context that can sleep.
 
-## 9.4 Talking to hardware
+```mermaid
+sequenceDiagram
+  participant Dev as Device
+  participant GIC as GIC
+  participant H as Hard IRQ handler<br/>(atomic)
+  participant T as IRQ thread<br/>(can sleep)
+  Dev->>GIC: assert line 57
+  GIC->>H: IRQ exception on a CPU
+  H->>Dev: readl(STATUS): mine?
+  H->>Dev: writel(STATUS): ack, line drops
+  H-->>T: return IRQ_WAKE_THREAD
+  Note over H: CPU returns to what it was doing
+  T->>Dev: read data, talk to slow buses
+  T-->>T: return IRQ_HANDLED
+```
 
-- **Registers:** map with `ioremap()` (or the `devm_platform_ioremap_resource()` helper) and access with `readl()` and `writel()`. Never dereference the pointer directly; the accessors handle ordering and endianness.
-- **Provider frameworks:** clocks, regulators, resets, GPIOs and pin control each have a provider side (the SoC driver) and a consumer API. A driver asks for "my clock" by name and the device tree supplies the wiring.
-- **regmap** gives one cached register API over I2C, SPI or MMIO.
+*Figure 9.2: the hard handler only identifies and acknowledges; the threaded handler, a normal schedulable kernel thread, does the work.*
+
+| Bottom half | Context | Can sleep | Use for |
+| --- | --- | --- | --- |
+| Threaded IRQ handler | Dedicated kernel thread per IRQ | Yes | Default for drivers: work tied to one interrupt |
+| Workqueue | Shared kernel worker threads | Yes | Work from any context, possibly delayed |
+| Softirq / tasklet | Runs right after the hard IRQ, still atomic | No | High-rate networking and block paths; avoid in new drivers |
+
+A **workqueue** queues a function to run later in a kernel worker thread. It's the tool when work isn't tied to one interrupt or must be delayed:
+
+```c
+struct demo_dev {
+	struct work_struct work;
+	/* ... */
+};
+
+static void demo_work_fn(struct work_struct *w)
+{
+	struct demo_dev *d = container_of(w, struct demo_dev, work);
+	/* Process context: may sleep, take mutexes, allocate with GFP_KERNEL. */
+}
+
+/* probe:            INIT_WORK(&d->work, demo_work_fn);          */
+/* any context:      schedule_work(&d->work);                    */
+/* remove/teardown:  cancel_work_sync(&d->work);                 */
+```
+
+Bridge: your VMM's backend threads woken by an ioeventfd are the user-space version of this split. KVM's handler just signals the eventfd (top half); your thread does the work (bottom half). vhost does the same with kernel worker threads.
+
+Rules worth stating:
+
+- **Shared lines:** return `IRQ_NONE` when your device didn't raise it, so other handlers on the line run.
+- **`IRQF_ONESHOT`:** keep the line masked until the threaded handler finishes. Required when you pass no hard handler, since nothing else would quiet a level interrupt.
+- **Level vs. edge:** a level interrupt stays asserted until you clear its cause in the device; forget, and it fires forever. An edge interrupt fires once per transition, so the handler must drain every pending event or it loses some.
+- **"irq N: nobody cared":** many interrupts arrived and no handler claimed them, so the kernel disabled the line. Usually a wrong trigger type or a missed acknowledge.
+- **Observing:** `/proc/interrupts` shows counts per CPU; `/proc/irq/N/smp_affinity` steers an interrupt to chosen CPUs.
+
+## 9.4 Talking to registers: MMIO and barriers
+
+**MMIO** (memory-mapped I/O) means a device's registers appear at physical addresses; loads and stores to them talk to the device instead of RAM. The driver maps them into kernel virtual address space with `ioremap()` (maps a physical register window as uncached device memory and returns a `void __iomem *`), usually through `devm_platform_ioremap_resource()`.
+
+Bridge: every guest `readl()`/`writel()` to an emulated device is one of your `KVM_EXIT_MMIO` exits.
+
+Access registers only through accessors, never by dereferencing the pointer. They guarantee the access happens exactly once at the right width, handle endianness, and add ordering ([docs](https://docs.kernel.org/driver-api/device-io.html)):
+
+- **`readl()` / `writel()`** (32-bit register read/write, ordered): accesses to the same device happen in program order. `writel()` also orders all earlier normal-memory writes before it, so a device woken by the write sees the descriptors you wrote. `readl()` completes before later normal-memory reads, so after reading "DMA done" you see the DMA'd data.
+- **`readl_relaxed()` / `writel_relaxed()`**: still ordered against the same device, but not against normal memory. Cheaper on arm64; use in hot loops that don't involve DMA buffers.
+- **Posted writes:** a `writel()` may still be in flight when the CPU continues. If you must know it reached the device (say, before a delay or after disabling interrupts), read back a register from the same device.
+- **`dma_wmb()` / `dma_rmb()`** order accesses to *coherent DMA memory* among themselves, e.g. a descriptor's fields before its ownership bit.
+
+The classic ring doorbell, using both:
+
+```c
+struct demo_desc {                 /* lives in dma_alloc_coherent() memory */
+	__le64 addr;
+	__le32 len;
+	__le32 flags;
+};
+#define DESC_HW_OWNED   BIT(31)
+
+static void demo_ring_post(struct demo_ring *r, dma_addr_t buf, u32 len)
+{
+	struct demo_desc *d = &r->desc[r->tail];
+
+	d->addr = cpu_to_le64(buf);
+	d->len  = cpu_to_le32(len);
+	dma_wmb();                      /* fields visible before the device may see OWNED */
+	d->flags = cpu_to_le32(DESC_HW_OWNED);
+
+	r->tail = (r->tail + 1) & (r->size - 1);
+	writel(r->tail, r->regs + REG_TAIL);   /* implies wmb: descriptor before doorbell */
+}
+```
+
+This is the same publish protocol as a virtio available ring or the KVM dirty ring: write the payload, barrier, then flip the flag or index the other side polls.
+
+Beyond raw registers, drivers use **provider frameworks**: clocks, regulators, resets, GPIOs and pin control each have a provider (the SoC's driver) and a consumer API. A driver asks for "my clock" and the device tree supplies the wiring. **regmap** wraps register access over MMIO, I2C or SPI with one cached API.
 
 ## 9.5 DMA and the IOMMU
 
-A device doing DMA reads or writes memory on its own, using **bus addresses** that may differ from physical addresses. Drivers must get those addresses from the DMA API as a `dma_addr_t` ([docs](https://docs.kernel.org/core-api/dma-api-howto.html)).
+**DMA** (direct memory access) lets a device read or write RAM itself, without the CPU copying data. The device uses **bus addresses**, which may differ from CPU physical addresses (an IOMMU may translate them, or the bus may offset them). So a driver never hands a device `virt_to_phys(buf)`; it asks the DMA API for a `dma_addr_t` ([docs](https://docs.kernel.org/core-api/dma-api-howto.html)).
+
+The API exists to hide three problems:
+
+1. **Address translation:** with an IOMMU, the `dma_addr_t` is an I/O virtual address the API mapped for this device.
+2. **Reach:** a device that can address only 32 bits can't reach high memory; the API substitutes a **bounce buffer** (swiotlb) and copies.
+3. **Caches:** on many Arm SoCs, devices are **not cache-coherent**: they read RAM directly and don't see data sitting dirty in the CPU's caches. The API does the cache maintenance.
 
 |  | Coherent mapping | Streaming mapping |
 | --- | --- | --- |
 | Call | `dma_alloc_coherent()` | `dma_map_single()`, `dma_map_sg()` |
 | Lifetime | Long: the driver's lifetime | One transfer |
-| Typical use | Descriptor rings, shared control blocks | Packet and block I/O buffers |
-| Ownership | Shared; both sides see updates | Passes to the device at map, back at unmap |
+| Typical use | Descriptor rings, shared control blocks | Packet, block and camera buffers |
+| On non-coherent arm64 | Mapped uncached: no maintenance, slower CPU access | Cached; maintenance at map, unmap and sync |
+| Ownership | Shared; both sides see updates | Passes to the device at map, back at unmap/sync |
 
-Compilable version: [`code/kernel/demo_dma.c`](../code/kernel/demo_dma.c)
+### Streaming DMA on a non-coherent arm64 SoC
+
+```mermaid
+sequenceDiagram
+  participant CPU as CPU + caches
+  participant API as DMA API
+  participant Dev as Device
+  CPU->>API: dma_map_single(buf, DMA_FROM_DEVICE)
+  API->>CPU: clean (write back) buf's cache lines
+  API-->>CPU: dma_addr_t handle
+  CPU->>Dev: program handle, start
+  Note over CPU: CPU must not touch buf:<br/>the device owns it
+  Dev->>Dev: DMA writes into RAM
+  Dev->>CPU: completion IRQ
+  CPU->>API: dma_sync_single_for_cpu() or unmap
+  API->>CPU: invalidate buf's cache lines
+  Note over CPU: CPU reads buf: fresh data from RAM
+```
+
+*Figure 9.3: ownership ping-pongs. Clean before the device writes (so no dirty line is later evicted over its data); invalidate before the CPU reads (so no stale or speculatively loaded line hides it).*
+
+The receive path in code, reusing one buffer:
 
 ```c
-static int demo_setup_dma(struct device *dev)
+static int demo_rx_setup(struct device *dev, void *buf, size_t len,
+			 dma_addr_t *handle)
 {
-	/* Declare what the device can address. Fall back to 32 bits. */
+	/* Declare what the device can address; fall back to 32 bits. */
 	if (dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64)) &&
 	    dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32)))
-		return -ENODEV;         /* no usable DMA: don't use it at all */
-	return 0;
+		return -ENODEV;
+
+	*handle = dma_map_single(dev, buf, len, DMA_FROM_DEVICE);
+	if (dma_mapping_error(dev, *handle))
+		return -ENOMEM;
+	return 0;               /* program *handle into the device */
 }
 
-/* Streaming mapping: one buffer, one transfer, one direction. */
-static int demo_tx(struct device *dev, void *buf, size_t len)
+/* Completion interrupt (threaded part): hand the buffer to the CPU and back. */
+static void demo_rx_complete(struct device *dev, void *buf, size_t len,
+			     dma_addr_t handle)
 {
-	dma_addr_t handle;
-
-	handle = dma_map_single(dev, buf, len, DMA_TO_DEVICE);
-	if (dma_mapping_error(dev, handle))
-		return -ENOMEM;
-
-	/*
-	 * The device owns the buffer now. Program `handle` (not a virtual or
-	 * physical address) into the hardware, start the transfer, and wait
-	 * for its completion interrupt. The CPU must not touch buf meanwhile.
-	 */
-
-	dma_unmap_single(dev, handle, len, DMA_TO_DEVICE);      /* CPU owns it again */
-	return 0;
+	dma_sync_single_for_cpu(dev, handle, len, DMA_FROM_DEVICE);
+	/* ... CPU reads buf ... */
+	dma_sync_single_for_device(dev, handle, len, DMA_FROM_DEVICE);
+	/* ... re-arm the device with the same handle ... */
 }
 ```
 
-Why the API exists:
+A transmit-side version: [`code/kernel/demo_dma.c`](../code/kernel/demo_dma.c). Not mappable for DMA: stack memory, `vmalloc()` memory and the kernel image; use page-allocator or `kmalloc()` memory.
 
-- **Caches:** on many Arm systems devices aren't cache-coherent. Map and unmap flush or invalidate CPU caches so each side sees the other's data.
-- **Reach:** if the device can't address the buffer, the kernel substitutes a bounce buffer.
-- **IOMMU:** with an IOMMU (the SMMU on Arm), each device gets its own I/O page table and can only reach memory mapped for it. That blocks DMA attacks from a compromised or malicious peripheral, and it's what makes device passthrough to a VM safe.
-- **Not mappable:** `vmalloc()` memory, stack memory and the kernel image. Use page-allocator or `kmalloc()` memory.
+### The IOMMU
 
-## 9.6 Bring-up vocabulary
+An **IOMMU** (the **SMMU** on Arm) is an MMU for devices: it translates every DMA address through a page table chosen per device (strictly, per group of devices it can't tell apart).
 
-| Term | Meaning |
-| --- | --- |
-| BSP | Board support package: bootloader, device tree, kernel configuration and drivers for one board |
-| `earlycon` | A minimal console that works before the real serial driver loads; the first thing you get working |
-| Pin mux | Configuration that routes each physical pin to one of several internal functions |
-| JTAG | A hardware debug port for halting the CPU and reading memory when nothing boots |
+![Figure 9.4: MMU for the CPU, IOMMU for devices](../figures/fig-9-4-iommu.svg)
 
-Useful debugfs files once the board boots: `devices_deferred` (probes still waiting), `clk/clk_summary`, `regulator/regulator_summary` and `gpio`.
+*Figure 9.4: without an IOMMU a device can DMA anywhere in RAM. With one, it reaches only the pages mapped into its own I/O page table.*
+
+- **Isolation:** a buggy or malicious peripheral (a compromised Wi-Fi chip, a Thunderbolt device) can't read kernel memory or other devices' buffers.
+- **Scatter-gather for free:** physically scattered pages can look contiguous in I/O virtual address space.
+- **Cost:** mapping and unmapping update the I/O page table and invalidate the IOTLB, which shows up in high-rate drivers.
+
+Bridge to your VMM: **VFIO** device passthrough gives a device's IOMMU domain to user space. The VMM maps guest RAM into it at guest-physical addresses (`VFIO_IOMMU_MAP_DMA`), so the guest driver's DMA addresses work unchanged and can't escape the guest. **pKVM** goes further and runs the SMMU driver at EL2 so the host can't point a device at a protected VM's memory (section 4.6).
+
+**How to talk about this as a VMM engineer:** "I've been on the receiving end of guest DMA: with virtio the device model reads guest memory through my mmap; with VFIO the IOMMU does the translation instead. Inside a driver, the DMA API is what produces those addresses and keeps non-coherent caches honest."
+
+## 9.6 High-speed peripherals: PCIe and USB primer
+
+### PCIe
+
+**PCIe** is a packet-switched, point-to-point link: the CPU's **root complex** connects through root ports (and optional switches) to **endpoints** such as an NVMe SSD, a Wi-Fi chip or a modem. Every function has a **config space** (4 KB of standard registers) that the kernel reads during enumeration.
+
+```mermaid
+flowchart LR
+  CPU["CPU + memory"] --- RC["Root complex"]
+  RC --- RP1["Root port"] --- WIFI["Endpoint: Wi-Fi<br/>BAR0 registers"]
+  RC --- RP2["Root port"] --- SW["Switch"]
+  SW --- NVME["Endpoint: NVMe<br/>BAR0 + MSI-X table"]
+  SW --- MODEM["Endpoint: modem"]
+  NVME -. "MSI-X: memory write<br/>to interrupt controller" .-> RC
+```
+
+*Figure 9.5: PCIe is a tree of links. Interrupts are just writes travelling up the same tree.*
+
+- **BARs** (Base Address Registers) in config space describe the device's register windows. The kernel sizes each one (write all-ones, read back the mask), assigns it an address, and the driver maps it like any MMIO region.
+- **Bus mastering:** a device may issue DMA only after the driver calls `pci_set_master()`.
+- **MSI-X:** instead of an interrupt wire, the device signals by writing a value to an address the kernel programmed (on Arm, the GIC ITS). Each vector can target a different CPU, so a multi-queue NVMe or NIC gets one interrupt per queue per CPU. A plain wire (INTx) is shared and slow; avoid it.
+- **Power:** ASPM (Active State Power Management) drops an idle link into L0s or L1 (with deeper L1.1/L1.2 substates) automatically; device power states D0 (on) to D3hot/D3cold (off) are driven by runtime PM. On a battery device, a link that never enters L1 is a classic drain.
+
+The probe of a PCI driver, as real API usage (6.8):
+
+```c
+static int demo_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+{
+	void __iomem *regs;
+	int ret, nvec, i;
+
+	ret = pcim_enable_device(pdev);         /* power to D0, enable BARs; managed */
+	if (ret)
+		return ret;
+	ret = pcim_iomap_regions(pdev, BIT(0), KBUILD_MODNAME);  /* claim + map BAR 0 */
+	if (ret)
+		return ret;
+	regs = pcim_iomap_table(pdev)[0];
+	pci_set_master(pdev);                   /* allow the device to DMA */
+
+	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
+	if (ret)
+		return ret;
+
+	/* 1..8 vectors, MSI-X preferred; freed automatically on a managed device. */
+	nvec = pci_alloc_irq_vectors(pdev, 1, 8, PCI_IRQ_MSIX | PCI_IRQ_MSI);
+	if (nvec < 0)
+		return nvec;
+	for (i = 0; i < nvec; i++) {
+		ret = devm_request_irq(&pdev->dev, pci_irq_vector(pdev, i),
+				       demo_queue_irq, 0, KBUILD_MODNAME, regs);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+static const struct pci_device_id demo_pci_ids[] = {
+	{ PCI_DEVICE(0x1234, 0x5678) },         /* vendor, device */
+	{ }
+};
+MODULE_DEVICE_TABLE(pci, demo_pci_ids);
+```
+
+Bridge: a virtio-pci device in your VMM is exactly this from the other side. You emulate config space, expose BARs (common config, notify, ISR) and an MSI-X table, and the guest's probe above is what reads them.
+
+### USB
+
+- **Host controller:** on modern systems it's **xHCI** (the standard USB 3 host controller interface); the kernel's xHCI driver talks to it over PCIe or as a platform device. Phones also run the port in **device (gadget) mode** to appear as a USB device to a PC.
+- **Topology:** a tree of hubs and devices. Each device has descriptors: device → configuration → **interfaces** → **endpoints** (control, bulk, interrupt, isochronous).
+- **Drivers bind to interfaces**, not devices: a headset might expose an audio interface and a HID interface handled by two drivers.
+- **I/O** is asynchronous: a driver submits a **URB** (USB request block: one transfer to one endpoint) and gets a completion callback.
+- **Autosuspend:** USB uses runtime PM. After an idle delay the kernel suspends the device (selective suspend); remote wakeup lets it signal activity. Drivers bracket I/O with `usb_autopm_get_interface()` / `usb_autopm_put_interface()` (the USB wrappers around runtime PM get/put). A device that never autosuspends keeps the controller and link awake.
+
+### Bring-up vocabulary
+
+- **BSP** (board support package): the bootloader, device tree, kernel config and drivers for one board.
+- **`earlycon`**: a minimal console that works before the real serial driver loads; the first thing you get working.
+- **Pin mux**: configuration that routes each physical pin to one of several internal functions; wrong muxing is a classic "driver probes but nothing happens".
+- **Useful debugfs once it boots:** `devices_deferred` (probes still waiting), `clk/clk_summary`, `regulator/regulator_summary`, `gpio`.
 
 ## Self-test
 
-1. **What makes the kernel call `probe()`?** A device and a driver on the same bus match, by `compatible` string or bus ID.
-2. **Why request the interrupt late in probe?** The handler can run immediately and must find fully initialized state.
-3. **What does `-EPROBE_DEFER` mean?** A resource provider isn't ready yet; the core will retry the probe.
-4. **What goes in the hard handler vs. the thread?** Hard: identify and acknowledge. Thread: anything slow or that sleeps.
-5. **A level interrupt fires continuously. Why?** Its cause was never cleared in the device, or the trigger type is misconfigured.
-6. **Why not hand a device `virt_to_phys(buf)`?** An IOMMU or bounce buffer may change the address, and caches need syncing. Only the DMA API accounts for all three.
-7. **What does `devm_` buy you?** Automatic cleanup in reverse order on probe failure and unbind.
+1. What makes the kernel call `probe()`?
+   <details><summary>Answer</summary>A device and a driver on the same bus match, by device-tree `compatible` string or bus ID (PCI vendor:device, USB IDs). Either can register first; the bus tries matching whenever one appears.</details>
+2. What does the device tree describe, and why do Arm SoCs need it?
+   <details><summary>Answer</summary>Non-discoverable hardware: register addresses, interrupts, clocks, power domains, and the `compatible` string that selects a driver. SoC blocks sit at fixed addresses and can't be enumerated like PCI.</details>
+3. Why request the interrupt late in probe?
+   <details><summary>Answer</summary>The handler can run the instant it's registered, so all state it touches must already be initialized.</details>
+4. What does `-EPROBE_DEFER` mean?
+   <details><summary>Answer</summary>A supplier (clock, regulator, GPIO controller) isn't registered yet; the core retries this probe after another driver binds.</details>
+5. What goes in the hard handler vs. the thread, and why?
+   <details><summary>Answer</summary>Hard: identify and acknowledge, because it runs in atomic context and can't sleep. Thread: anything slow or that sleeps (mutexes, I2C, allocation).</details>
+6. A level interrupt fires continuously. Why?
+   <details><summary>Answer</summary>Its cause was never cleared in the device, or the trigger type is misconfigured.</details>
+7. Why does `writel()` to a doorbell need no explicit barrier after writing descriptors, and when do you need `dma_wmb()`?
+   <details><summary>Answer</summary>`writel()` orders all earlier normal-memory writes before the MMIO write. `dma_wmb()` is for ordering writes within coherent DMA memory itself, e.g. descriptor fields before the ownership bit the device polls.</details>
+8. Why not hand a device `virt_to_phys(buf)`?
+   <details><summary>Answer</summary>An IOMMU or bounce buffer may change the address the device must use, and non-coherent caches need cleaning and invalidating. Only the DMA API handles all three.</details>
+9. On a non-coherent arm64 SoC, what does the DMA API do for a device-to-memory transfer?
+   <details><summary>Answer</summary>At map: clean the buffer's cache lines so no dirty line is later written over the device's data. At unmap or `dma_sync_single_for_cpu()`: invalidate them so the CPU reads RAM, not stale lines. The CPU must not touch the buffer in between.</details>
+10. What does an IOMMU buy you, and how does VFIO use it?
+    <details><summary>Answer</summary>Per-device address translation, so a device can only DMA into memory mapped for it. VFIO hands the device's IOMMU domain to the VMM, which maps guest RAM at guest-physical addresses so passthrough DMA works and stays inside the guest.</details>
+11. What are BARs and MSI-X?
+    <details><summary>Answer</summary>BARs are config-space registers describing a PCIe device's MMIO windows, assigned addresses at enumeration. MSI-X delivers interrupts as memory writes, with many vectors so each queue can interrupt its own CPU.</details>
+12. What does a USB driver bind to, and how does a USB device save power when idle?
+    <details><summary>Answer</summary>To an interface, not the whole device. Through runtime PM autosuspend: after an idle delay the device is suspended, and remote wakeup brings it back.</details>

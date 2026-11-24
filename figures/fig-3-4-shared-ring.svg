@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="470" viewBox="0 0 940 470" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333"/>
+    </marker>
+  </defs>
+  <rect width="940" height="470" fill="#ffffff"/>
+  <text x="20" y="30" font-size="18" font-weight="bold" fill="#111">Shared ring (mmap'd by both sides), size = 8</text>
+
+  <!-- shared region outline -->
+  <rect x="20" y="48" width="900" height="300" rx="10" fill="#fafafa" stroke="#bbb" stroke-dasharray="6,4"/>
+  <text x="34" y="70" font-size="13" fill="#666">shared memory page(s)</text>
+
+  <!-- index header: consumer on the left above its slot, producer on the right -->
+  <rect x="60" y="85" width="340" height="54" rx="6" fill="#fff4d6" stroke="#b08900" stroke-width="2"/>
+  <text x="230" y="108" font-size="15" font-weight="bold" text-anchor="middle" fill="#111">tail = 10</text>
+  <text x="230" y="127" font-size="13" text-anchor="middle" fill="#333">consumer index: written ONLY by consumer</text>
+
+  <rect x="520" y="85" width="340" height="54" rx="6" fill="#e3eefc" stroke="#1f6fd1" stroke-width="2"/>
+  <text x="690" y="108" font-size="15" font-weight="bold" text-anchor="middle" fill="#111">head = 13</text>
+  <text x="690" y="127" font-size="13" text-anchor="middle" fill="#333">producer index: written ONLY by producer</text>
+
+  <!-- slots: x = 60 + i*100, width 95 -->
+  <g font-size="13" text-anchor="middle">
+    <rect x="60"  y="200" width="95" height="60" fill="#ffffff" stroke="#888"/>
+    <rect x="160" y="200" width="95" height="60" fill="#ffffff" stroke="#888"/>
+    <rect x="260" y="200" width="95" height="60" fill="#cfe3c9" stroke="#2e7d32" stroke-width="2"/>
+    <rect x="360" y="200" width="95" height="60" fill="#cfe3c9" stroke="#2e7d32" stroke-width="2"/>
+    <rect x="460" y="200" width="95" height="60" fill="#cfe3c9" stroke="#2e7d32" stroke-width="2"/>
+    <rect x="560" y="200" width="95" height="60" fill="#ffffff" stroke="#888"/>
+    <rect x="660" y="200" width="95" height="60" fill="#ffffff" stroke="#888"/>
+    <rect x="760" y="200" width="95" height="60" fill="#ffffff" stroke="#888"/>
+
+    <text x="107" y="235" fill="#888">free</text>
+    <text x="207" y="235" fill="#888">free</text>
+    <text x="307" y="228" fill="#111">item #10</text>
+    <text x="307" y="246" fill="#2e7d32">ready</text>
+    <text x="407" y="228" fill="#111">item #11</text>
+    <text x="407" y="246" fill="#2e7d32">ready</text>
+    <text x="507" y="228" fill="#111">item #12</text>
+    <text x="507" y="246" fill="#2e7d32">ready</text>
+    <text x="607" y="235" fill="#888">free</text>
+    <text x="707" y="235" fill="#888">free</text>
+    <text x="807" y="235" fill="#888">free</text>
+
+    <text x="107" y="280" fill="#666">slot 0</text>
+    <text x="207" y="280" fill="#666">slot 1</text>
+    <text x="307" y="280" fill="#666">slot 2</text>
+    <text x="407" y="280" fill="#666">slot 3</text>
+    <text x="507" y="280" fill="#666">slot 4</text>
+    <text x="607" y="280" fill="#666">slot 5</text>
+    <text x="707" y="280" fill="#666">slot 6</text>
+    <text x="807" y="280" fill="#666">slot 7</text>
+  </g>
+
+  <!-- arrows from indices to slots -->
+  <line x1="307" y1="139" x2="307" y2="194" stroke="#b08900" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="317" y="172" font-size="13" fill="#8a5a00">next read: 10 &amp; 7 = slot 2</text>
+  <line x1="607" y1="139" x2="607" y2="194" stroke="#1f6fd1" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="617" y="172" font-size="13" fill="#1f6fd1">next write: 13 &amp; 7 = slot 5</text>
+
+  <!-- wrap-around arrow under slots -->
+  <path d="M 855 300 C 870 330, 70 330, 70 302" fill="none" stroke="#999" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arr)"/>
+  <text x="470" y="340" font-size="13" fill="#666" text-anchor="middle">indices keep counting up; the slot is index &amp; (size − 1), so the ring wraps</text>
+
+  <!-- notes -->
+  <text x="20" y="380" font-size="14" fill="#111"><tspan font-weight="bold">Fill level:</tspan> used = head − tail = 3;  empty when head == tail;  full when head − tail == 8</text>
+  <text x="20" y="408" font-size="14" fill="#1f6fd1"><tspan font-weight="bold">Producer:</tspan> write slot[head &amp; 7], then smp_store_release(&amp;head, head + 1)</text>
+  <text x="20" y="436" font-size="14" fill="#8a5a00"><tspan font-weight="bold">Consumer:</tspan> h = smp_load_acquire(&amp;head); read slot[tail &amp; 7]; then smp_store_release(&amp;tail, tail + 1)</text>
+</svg>

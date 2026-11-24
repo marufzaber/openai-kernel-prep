@@ -23,6 +23,8 @@ static bool parse_ipv4(const char *s, uint32_t *out)
 		unsigned v = 0, digits = 0;
 
 		while (*s >= '0' && *s <= '9') {
+			if (digits && v == 0)
+				return false;   /* leading zero: inet_aton() reads "010" as octal */
 			v = v * 10 + (unsigned)(*s++ - '0');
 			if (++digits > 3 || v > 255)
 				return false;
@@ -85,6 +87,8 @@ int main(void)
 	assert(!parse_ipv4("1.2.3", &scratch));
 	assert(!parse_ipv4("1.2.3.4.5", &scratch));
 	assert(!parse_ipv4("1..2.3", &scratch));
+	assert(!parse_ipv4("010.0.0.1", &scratch));    /* octal or decimal? refuse */
+	assert(parse_ipv4("10.0.0.0", &scratch) && scratch == 0x0A000000u);
 
 	for (unsigned i = 0; i < sizeof(noisy) / sizeof(noisy[0]); i++)
 		assert(debounce_sample(&d, noisy[i], 3) == want[i]);

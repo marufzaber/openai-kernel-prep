@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="400" viewBox="0 0 960 400" font-family="Helvetica, Arial, sans-serif">
+  <rect width="960" height="400" fill="#ffffff"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+    </marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/>
+    </marker>
+  </defs>
+  <!-- CPU path -->
+  <rect x="20" y="40" width="150" height="60" rx="8" fill="#eef4fb" stroke="#4a7ab5" stroke-width="1.5"/>
+  <text x="95" y="66" font-size="15" font-weight="bold" text-anchor="middle" fill="#222">CPU</text>
+  <text x="95" y="86" font-size="13" text-anchor="middle" fill="#444">virtual address</text>
+  <rect x="250" y="40" width="190" height="60" rx="8" fill="#eef4fb" stroke="#4a7ab5" stroke-width="1.5"/>
+  <text x="345" y="66" font-size="15" font-weight="bold" text-anchor="middle" fill="#222">MMU</text>
+  <text x="345" y="86" font-size="13" text-anchor="middle" fill="#444">page table per process</text>
+  <line x1="172" y1="70" x2="246" y2="70" stroke="#555" stroke-width="1.6" marker-end="url(#a)"/>
+  <!-- Device path -->
+  <rect x="20" y="260" width="150" height="60" rx="8" fill="#fdf1e3" stroke="#c07a2c" stroke-width="1.5"/>
+  <text x="95" y="286" font-size="15" font-weight="bold" text-anchor="middle" fill="#222">Device (NIC)</text>
+  <text x="95" y="306" font-size="13" text-anchor="middle" fill="#444">dma_addr_t (IOVA)</text>
+  <rect x="250" y="260" width="190" height="60" rx="8" fill="#fdf1e3" stroke="#c07a2c" stroke-width="1.5"/>
+  <text x="345" y="286" font-size="15" font-weight="bold" text-anchor="middle" fill="#222">IOMMU / SMMU</text>
+  <text x="345" y="306" font-size="13" text-anchor="middle" fill="#444">page table per device</text>
+  <line x1="172" y1="290" x2="246" y2="290" stroke="#555" stroke-width="1.6" marker-end="url(#a)"/>
+  <!-- RAM -->
+  <rect x="600" y="30" width="200" height="320" rx="6" fill="#f7f7f7" stroke="#888" stroke-width="1.5"/>
+  <text x="700" y="22" font-size="15" font-weight="bold" text-anchor="middle" fill="#222">Physical RAM</text>
+  <rect x="615" y="50" width="170" height="50" fill="#e8e8e8" stroke="#aaa"/>
+  <text x="700" y="80" font-size="13" text-anchor="middle" fill="#222">kernel data, keys</text>
+  <rect x="615" y="115" width="170" height="50" fill="#e8e8e8" stroke="#aaa"/>
+  <text x="700" y="145" font-size="13" text-anchor="middle" fill="#222">protected VM pages</text>
+  <rect x="615" y="180" width="170" height="50" fill="#e8e8e8" stroke="#aaa"/>
+  <text x="700" y="210" font-size="13" text-anchor="middle" fill="#222">app memory</text>
+  <rect x="615" y="270" width="170" height="60" fill="#cfe3c4" stroke="#5a8f4a"/>
+  <text x="700" y="296" font-size="13" text-anchor="middle" fill="#222">NIC's mapped</text>
+  <text x="700" y="314" font-size="13" text-anchor="middle" fill="#222">rx/tx buffers</text>
+  <!-- CPU reaches all -->
+  <line x1="442" y1="70" x2="596" y2="70" stroke="#4a7ab5" stroke-width="2" marker-end="url(#a)"/>
+  <text x="470" y="60" font-size="13" fill="#4a7ab5">any page</text>
+  <!-- device allowed -->
+  <line x1="442" y1="300" x2="611" y2="300" stroke="#5a8f4a" stroke-width="2" marker-end="url(#a)"/>
+  <text x="470" y="322" font-size="13" fill="#5a8f4a">mapped: allowed</text>
+  <!-- device blocked -->
+  <line x1="442" y1="280" x2="575" y2="180" stroke="#c0392b" stroke-width="2" stroke-dasharray="6,4"/>
+  <text x="569" y="186" font-size="22" font-weight="bold" fill="#c0392b">✕</text>
+  <text x="446" y="165" font-size="13" fill="#c0392b">unmapped page:</text>
+  <text x="446" y="183" font-size="13" fill="#c0392b">DMA faults</text>
+  <!-- notes -->
+  <text x="20" y="150" font-size="13" fill="#222">Without an IOMMU, the device's</text>
+  <text x="20" y="168" font-size="13" fill="#222">address goes straight to RAM:</text>
+  <text x="20" y="186" font-size="13" fill="#222">it can DMA anywhere.</text>
+  <text x="20" y="360" font-size="13" fill="#222">dma_map_single() adds the buffer to the device's I/O page table;</text>
+  <text x="20" y="378" font-size="13" fill="#222">dma_unmap_single() removes it and invalidates the IOTLB.</text>
+</svg>

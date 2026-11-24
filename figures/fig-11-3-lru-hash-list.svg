@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="960" height="430" fill="#fff"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+    </marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1f5fa8"/>
+    </marker>
+  </defs>
+  <text x="480" y="28" text-anchor="middle" font-size="17" font-weight="bold">LRU cache: every entry sits in a hash chain AND in the recency list</text>
+
+  <!-- recency list (top) -->
+  <text x="40" y="70" font-weight="bold" fill="#1f5fa8">Recency list (intrusive, circular)</text>
+  <rect x="40" y="85" width="110" height="56" fill="#e8eef8" stroke="#1f5fa8" stroke-width="1.5"/>
+  <text x="95" y="110" text-anchor="middle">head</text>
+  <text x="95" y="128" text-anchor="middle" font-size="12" fill="#555">(sentinel)</text>
+
+  <g stroke="#333" stroke-width="1.5" fill="#fff">
+    <rect x="215" y="85" width="140" height="56"/>
+    <rect x="425" y="85" width="140" height="56"/>
+    <rect x="635" y="85" width="140" height="56"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="285" y="108">key 7 → 70</text><text x="285" y="128" font-size="12" fill="#555">most recent</text>
+    <text x="495" y="108">key 3 → 30</text><text x="495" y="128" font-size="12" fill="#555"> </text>
+    <text x="705" y="108">key 9 → 90</text><text x="705" y="128" font-size="12" fill="#b03a2e">least recent: evict next</text>
+  </g>
+  <!-- next arrows -->
+  <g stroke="#1f5fa8" stroke-width="1.6" marker-end="url(#b)">
+    <line x1="150" y1="104" x2="213" y2="104"/>
+    <line x1="355" y1="104" x2="423" y2="104"/>
+    <line x1="565" y1="104" x2="633" y2="104"/>
+  </g>
+  <!-- prev arrows -->
+  <g stroke="#1f5fa8" stroke-width="1.6" marker-end="url(#b)" stroke-dasharray="4,3">
+    <line x1="213" y1="124" x2="152" y2="124"/>
+    <line x1="423" y1="124" x2="357" y2="124"/>
+    <line x1="633" y1="124" x2="567" y2="124"/>
+  </g>
+  <!-- wrap: tail back to head -->
+  <path d="M 775 113 C 860 113, 860 170, 760 170 L 110 170 C 95 170, 95 155, 95 143" fill="none" stroke="#1f5fa8" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#b)"/>
+  <text x="440" y="188" text-anchor="middle" font-size="12" fill="#1f5fa8">head.prev is the tail (O(1) to find the victim)</text>
+
+  <!-- hash table (bottom) -->
+  <text x="40" y="238" font-weight="bold" fill="#444">Hash buckets</text>
+  <g stroke="#333" stroke-width="1.5" fill="#f5f5f5">
+    <rect x="40" y="250" width="80" height="36"/>
+    <rect x="40" y="286" width="80" height="36"/>
+    <rect x="40" y="322" width="80" height="36"/>
+    <rect x="40" y="358" width="80" height="36"/>
+  </g>
+  <g text-anchor="middle" font-size="13">
+    <text x="80" y="273">[0]</text><text x="80" y="309">[1]</text><text x="80" y="345">[2]</text><text x="80" y="381">[3]</text>
+  </g>
+  <!-- chain entries reuse the same three entries -->
+  <g stroke="#333" stroke-width="1.5" fill="#fff">
+    <rect x="215" y="252" width="140" height="32"/>
+    <rect x="425" y="252" width="140" height="32"/>
+    <rect x="215" y="324" width="140" height="32"/>
+  </g>
+  <g text-anchor="middle" font-size="13">
+    <text x="285" y="273">key 3 (same entry)</text>
+    <text x="495" y="273">key 7 (same entry)</text>
+    <text x="285" y="345">key 9 (same entry)</text>
+  </g>
+  <g stroke="#555" stroke-width="1.5" marker-end="url(#a)">
+    <line x1="120" y1="268" x2="213" y2="268"/>
+    <line x1="355" y1="268" x2="423" y2="268"/>
+    <line x1="120" y1="340" x2="213" y2="340"/>
+  </g>
+  <text x="389" y="300" text-anchor="middle" font-size="12" fill="#555">hnext</text>
+
+  <!-- entry anatomy -->
+  <rect x="640" y="240" width="290" height="150" fill="#fffbe6" stroke="#c9a400" stroke-width="1.5"/>
+  <text x="785" y="263" text-anchor="middle" font-weight="bold">struct entry</text>
+  <text x="660" y="290">key, val</text>
+  <text x="660" y="315">hnext → next entry in bucket</text>
+  <text x="660" y="340">lru { prev, next } → list neighbours</text>
+  <text x="660" y="368" font-size="12" fill="#555">container_of(&amp;e-&gt;lru) gives back e</text>
+</svg>

@@ -2,6 +2,7 @@
 // get() is O(1). set() recomputes dependents in topological order and rejects cycles.
 #include <cassert>
 #include <cctype>
+#include <chrono>
 #include <functional>
 #include <sstream>
 #include <stdexcept>
@@ -20,8 +21,10 @@ public:
     void set(const std::string& cell, const std::string& text) {
         std::vector<std::string> new_refs;
         long constant = parse(text, new_refs);               // throws on bad input
-        if (reaches(new_refs, cell))                         // would cell depend on itself?
-            throw std::invalid_argument("cycle");
+        std::vector<std::string> order = topo_from(cell);    // cell first, then its dependents
+        std::unordered_set<std::string> affected(order.begin(), order.end());
+        for (const auto& r : new_refs)                       // r already depends on cell?
+            if (affected.count(r)) throw std::invalid_argument("cycle");
 
         // Nothing has been modified until this point, so a rejected set() leaves no trace.
         for (const auto& r : refs_[cell]) users_[r].erase(cell);
@@ -29,7 +32,7 @@ public:
         refs_[cell] = new_refs;
         constant_[cell] = constant;
 
-        for (const auto& c : topo_from(cell)) {              // cell first, then its dependents
+        for (const auto& c : order) {                        // edits above touched only edges into cell
             long v = constant_[c];
             for (const auto& r : refs_[c]) v += get(r);
             value_[c] = v;
@@ -49,21 +52,6 @@ private:
             else refs.push_back(term);
         }
         return constant;
-    }
-
-    // Can `target` be reached from any of `starts` by following references?
-    bool reaches(const std::vector<std::string>& starts, const std::string& target) const {
-        std::unordered_set<std::string> seen;
-        std::vector<std::string> stack(starts);
-        while (!stack.empty()) {
-            std::string c = stack.back();
-            stack.pop_back();
-            if (c == target) return true;
-            if (!seen.insert(c).second) continue;
-            auto it = refs_.find(c);
-            if (it != refs_.end()) stack.insert(stack.end(), it->second.begin(), it->second.end());
-        }
-        return false;
     }
 
     // The cells affected by a change to `start`, each one after everything it reads.
@@ -114,4 +102,13 @@ int main() {
     assert(s.get("C1") == 5);
     s.set("Z9", "1");
     assert(s.get("C1") == 6);
+
+    // A chain C0 <- C1 <- ... <- C9999. Each set affects one cell, so building it is linear.
+    // A cycle check that walks everything upstream would make this quadratic.
+    auto t0 = std::chrono::steady_clock::now();
+    s.set("C0", "1");
+    for (int i = 1; i < 10000; i++)
+        s.set("C" + std::to_string(i), "=C" + std::to_string(i - 1) + "+1");
+    assert(s.get("C9999") == 10000);
+    assert(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
 }

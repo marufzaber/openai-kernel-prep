@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="380" viewBox="0 0 960 380" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="960" height="380" fill="#fff"/>
+  <text x="480" y="28" text-anchor="middle" font-size="17" font-weight="bold">Part 2: one call per major group, then a binary search inside the first supported group</text>
+
+  <!-- group 101 -->
+  <text x="40" y="80" font-weight="bold">major 101</text>
+  <g stroke="#333" stroke-width="1.2">
+    <rect x="170" y="60" width="110" height="34" fill="#f2f2f2"/><rect x="280" y="60" width="110" height="34" fill="#f2f2f2"/><rect x="390" y="60" width="110" height="34" fill="#f4c7c3" stroke-width="2.5"/>
+  </g>
+  <g text-anchor="middle" font-size="13"><text x="225" y="82">101.0.0</text><text x="335" y="82">101.2.0</text><text x="445" y="82">101.9.1</text></g>
+  <text x="520" y="82" font-size="13">call 1: newest is unsupported → skip the whole group</text>
+
+  <!-- group 102 -->
+  <text x="40" y="140" font-weight="bold">major 102</text>
+  <g stroke="#333" stroke-width="1.2">
+    <rect x="170" y="120" width="110" height="34" fill="#f2f2f2"/><rect x="280" y="120" width="110" height="34" fill="#f4c7c3" stroke-width="2.5"/>
+  </g>
+  <g text-anchor="middle" font-size="13"><text x="225" y="142">102.0.0</text><text x="335" y="142">102.1.4</text></g>
+  <text x="520" y="142" font-size="13">call 2: unsupported → skip</text>
+
+  <!-- group 103 -->
+  <text x="40" y="200" font-weight="bold">major 103</text>
+  <g stroke="#333" stroke-width="1.2">
+    <rect x="170" y="180" width="110" height="34" fill="#f2f2f2"/>
+    <rect x="280" y="180" width="110" height="34" fill="#f2f2f2"/>
+    <rect x="390" y="180" width="110" height="34" fill="#f2f2f2" stroke-width="2.5"/>
+    <rect x="500" y="180" width="110" height="34" fill="#cfe8cf" stroke-width="2.5"/>
+    <rect x="610" y="180" width="110" height="34" fill="#cfe8cf" stroke-width="2.5"/>
+    <rect x="720" y="180" width="110" height="34" fill="#cfe8cf" stroke-width="2.5"/>
+  </g>
+  <g text-anchor="middle" font-size="13">
+    <text x="225" y="202">103.001.00</text><text x="335" y="202">103.002.00</text><text x="445" y="202">103.003.02</text>
+    <text x="555" y="202">103.003.03</text><text x="665" y="202">103.004.00</text><text x="775" y="202">103.010.00</text>
+  </g>
+  <text x="170" y="238" font-size="13">call 3: newest (103.010.00) is supported, so the answer is in this group.</text>
+  <text x="170" y="258" font-size="13">Inside a group, support is false … false, true … true: binary search finds 103.003.03 in 3 more calls.</text>
+
+  <!-- group 104 -->
+  <text x="40" y="310" font-weight="bold">major 104</text>
+  <g stroke="#999" stroke-width="1.2" stroke-dasharray="4,3">
+    <rect x="170" y="290" width="110" height="34" fill="#fff"/><rect x="280" y="290" width="110" height="34" fill="#fff"/>
+  </g>
+  <g text-anchor="middle" font-size="13" fill="#999"><text x="225" y="312">104.0.0</text><text x="335" y="312">104.1.0</text></g>
+  <text x="410" y="312" font-size="13" fill="#555">never called: support may turn off again here, but we already have the earliest</text>
+
+  <text x="480" y="360" text-anchor="middle" font-size="13">Total calls ≈ G + log₂(group size), G = groups checked. A thick border marks a version that was called (6 here).</text>
+</svg>

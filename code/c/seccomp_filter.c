@@ -1,5 +1,6 @@
 /* seccomp-bpf: make mkdirat() fail with EPERM, allow everything else. */
 #include <errno.h>
+#include <signal.h>
 #include <fcntl.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
@@ -9,6 +10,7 @@
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #if defined(__x86_64__)
@@ -26,6 +28,12 @@ int main(void)
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
 		/* 2. Dispatch on the syscall number. */
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+#if defined(__x86_64__)
+		/* x32 calls report AUDIT_ARCH_X86_64 but set bit 30 of nr
+		 * (__X32_SYSCALL_BIT); without this, nr | 0x40000000 skips the deny rule. */
+		BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+#endif
 		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_mkdirat, 0, 1),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
@@ -42,5 +50,20 @@ int main(void)
 	if (syscall(SYS_mkdirat, AT_FDCWD, "/tmp/blocked", 0700) < 0)
 		printf("mkdirat: %s\n", strerror(errno));
 	printf("getpid still works: %d\n", (int)getpid() > 0);
+
+#if defined(__x86_64__)
+	/* The x32 alias of mkdirat must not get past the filter. */
+	pid_t pid = fork();
+	if (pid == 0) {
+		syscall(__NR_mkdirat | 0x40000000, AT_FDCWD, "/tmp/blocked", 0700);
+		_exit(0);
+	}
+	int status;
+	waitpid(pid, &status, 0);
+	int killed = WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS;
+	printf("x32 mkdirat: %s\n", killed ? "killed by SIGSYS" : "NOT BLOCKED");
+	return !killed;
+#else
 	return 0;
+#endif
 }

@@ -48,6 +48,8 @@ static long buddy_alloc(int order)
 	int o = order;
 	struct page *p;
 
+	if (order < 0 || order > MAX_ORDER)
+		return -1;
 	while (o <= MAX_ORDER && free_list[o].next == &free_list[o])
 		o++;                    /* smallest order with a free block */
 	if (o > MAX_ORDER)
@@ -80,6 +82,7 @@ int main(void)
 	long pfn[NPAGES];
 
 	buddy_init();
+	assert(buddy_alloc(-1) == -1 && buddy_alloc(MAX_ORDER + 1) == -1);
 	long a = buddy_alloc(0), b = buddy_alloc(0), c = buddy_alloc(3);
 	assert(a == 0 && b == 1 && c == 8);
 	buddy_free(a, 0);

@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="330" viewBox="0 0 900 330" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="900" height="330" fill="#fff"/>
+  <text x="450" y="28" text-anchor="middle" font-size="17" font-weight="bold">GPU credits: spend from the grant that expires soonest</text>
+
+  <!-- axis: t=30 at x=120, t=100 at x=820 (10 px per unit) -->
+  <line x1="120" y1="250" x2="830" y2="250" stroke="#333" stroke-width="1.5"/>
+  <g stroke="#333"><line x1="120" y1="245" x2="120" y2="255"/><line x1="130" y1="245" x2="130" y2="255"/><line x1="140" y1="245" x2="140" y2="255"/><line x1="220" y1="245" x2="220" y2="255"/><line x1="230" y1="245" x2="230" y2="255"/><line x1="820" y1="245" x2="820" y2="255"/></g>
+  <g text-anchor="middle" font-size="13">
+    <text x="120" y="272">30</text><text x="140" y="290">32</text><text x="220" y="272">40</text><text x="232" y="290">41</text><text x="820" y="272">100</text>
+  </g>
+  <text x="840" y="255" font-size="13">time</text>
+
+  <!-- grant A -->
+  <rect x="120" y="80" width="700" height="40" fill="#cfe8cf" stroke="#333"/>
+  <text x="470" y="105" text-anchor="middle">grant A: 10 credits, added at 30, expires at 100</text>
+  <!-- grant B -->
+  <rect x="130" y="140" width="90" height="40" fill="#f9d9a8" stroke="#333"/>
+  <text x="235" y="158" font-size="13">grant B: 4 credits, added at 31,</text>
+  <text x="235" y="175" font-size="13">expires at 40: top of the min-heap</text>
+
+  <!-- cost line -->
+  <line x1="140" y1="65" x2="140" y2="245" stroke="#b03a2e" stroke-width="2" stroke-dasharray="5,3"/>
+  <text x="148" y="60" fill="#b03a2e" font-size="13">cost(32, 5): 4 from B (now empty), then 1 from A</text>
+  <line x1="220" y1="190" x2="220" y2="245" stroke="#777" stroke-width="1.2" stroke-dasharray="3,3"/>
+  <text x="228" y="232" fill="#555" font-size="13">at 40 B would expire, but it's already spent, so nothing is lost; balance at 41 = 9</text>
+
+  <text x="450" y="315" text-anchor="middle" font-size="13" fill="#555">Spending A first instead would let B's 4 credits expire unused at 40.</text>
+</svg>

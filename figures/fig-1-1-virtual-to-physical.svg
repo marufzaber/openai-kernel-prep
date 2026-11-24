@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="520" viewBox="0 0 900 520" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+  </defs>
+  <rect width="900" height="520" fill="#fff"/>
+  <text x="450" y="30" text-anchor="middle" font-size="17" font-weight="bold">Each process has its own virtual pages; the MMU maps each one to any frame, or to nothing</text>
+  <text x="125" y="72" text-anchor="middle" font-weight="bold">Process A (virtual)</text>
+  <text x="450" y="72" text-anchor="middle" font-weight="bold">Physical RAM (frames)</text>
+  <text x="775" y="72" text-anchor="middle" font-weight="bold">Process B (virtual)</text>
+  <!-- Process A pages -->
+  <g fill="#e8f0fb" stroke="#3b6fb6">
+    <rect x="40" y="90" width="170" height="44" rx="5"/>
+    <rect x="40" y="144" width="170" height="44" rx="5"/>
+    <rect x="40" y="198" width="170" height="44" rx="5"/>
+    <rect x="40" y="252" width="170" height="44" rx="5" fill="#fff" stroke-dasharray="5,4"/>
+    <rect x="40" y="306" width="170" height="44" rx="5"/>
+    <rect x="40" y="360" width="170" height="44" rx="5"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="125" y="117">page 0 · code</text>
+    <text x="125" y="171">page 1 · heap</text>
+    <text x="125" y="225">page 2 · heap</text>
+    <text x="125" y="279" fill="#777">page 3 · never touched</text>
+    <text x="125" y="333">page 4 · libc</text>
+    <text x="125" y="387">page 5 · stack</text>
+  </g>
+  <!-- Frames -->
+  <g fill="#f3f3f3" stroke="#666">
+    <rect x="365" y="90" width="170" height="44" rx="5"/>
+    <rect x="365" y="144" width="170" height="44" rx="5" fill="#eaf6ea" stroke="#3a8a3a"/>
+    <rect x="365" y="198" width="170" height="44" rx="5"/>
+    <rect x="365" y="252" width="170" height="44" rx="5"/>
+    <rect x="365" y="306" width="170" height="44" rx="5"/>
+    <rect x="365" y="360" width="170" height="44" rx="5"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="450" y="117">frame 0 · A heap</text>
+    <text x="450" y="171">frame 1 · libc (shared)</text>
+    <text x="450" y="225">frame 2 · B data</text>
+    <text x="450" y="279">frame 3 · A code</text>
+    <text x="450" y="333">frame 4 · B stack</text>
+    <text x="450" y="387">frame 5 · A stack</text>
+  </g>
+  <rect x="365" y="440" width="170" height="44" rx="5" fill="#fdf1e3" stroke="#c07a26"/>
+  <text x="450" y="467" text-anchor="middle">swap (zram) or file</text>
+  <!-- Process B pages -->
+  <g fill="#f4ecfa" stroke="#7a4bb0">
+    <rect x="690" y="144" width="170" height="44" rx="5"/>
+    <rect x="690" y="198" width="170" height="44" rx="5"/>
+    <rect x="690" y="306" width="170" height="44" rx="5"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="775" y="171">page 0 · libc</text>
+    <text x="775" y="225">page 1 · data</text>
+    <text x="775" y="333">page 2 · stack</text>
+  </g>
+  <!-- A mappings -->
+  <g stroke="#3b6fb6" stroke-width="1.8" fill="none" marker-end="url(#a)">
+    <line x1="210" y1="112" x2="363" y2="272"/>
+    <line x1="210" y1="166" x2="363" y2="112"/>
+    <line x1="210" y1="328" x2="363" y2="166"/>
+    <line x1="210" y1="382" x2="363" y2="382"/>
+    <line x1="210" y1="220" x2="363" y2="455" stroke-dasharray="6,4"/>
+  </g>
+  <!-- B mappings -->
+  <g stroke="#7a4bb0" stroke-width="1.8" fill="none" marker-end="url(#a)">
+    <line x1="690" y1="166" x2="537" y2="166"/>
+    <line x1="690" y1="220" x2="537" y2="220"/>
+    <line x1="690" y1="328" x2="537" y2="328"/>
+  </g>
+  <text x="40" y="432" fill="#333">Dashed arrow: page 2 was swapped out.</text>
+  <text x="40" y="452" fill="#333">Page 3: no frame yet; first touch</text>
+  <text x="40" y="472" fill="#333">page-faults and the kernel adds one.</text>
+  <text x="600" y="432" fill="#333">Same frame 1 in both: shared</text>
+  <text x="600" y="452" fill="#333">read-only library code, stored once.</text>
+</svg>

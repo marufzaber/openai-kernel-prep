@@ -1,104 +1,365 @@
 # Chapter 12: Device OS design walkthroughs
 
-For this team, system design is most likely about a device, where the limits are RAM, power, flash wear, and the fact that a shipped unit can't be recalled. Four walkthroughs follow, each in the order you'd present it. The numbers are example budgets to reason with, not facts about any product.
+> **Why it matters:** the system-design round for this team is most likely about a device, where the limits are RAM, battery, flash wear and the fact that a shipped unit can't be recalled. These five worked answers cover the prompts most likely to come up; each is presented in the order you'd say it out loud. All numbers are example budgets to reason with, not facts about any product.
 
-Use the same frame every time: requirements and budget, kernel/user split, main path with rough numbers, failure modes, then observability and rollout.
+## At a glance
+
+**The 5-step answer frame.** Use it for every device design prompt; it keeps you from diving into mechanisms before the interviewer knows what you're optimising.
+
+```mermaid
+flowchart LR
+  R["1. Requirements<br/>and budgets<br/>(RAM, mW, ms,<br/>flash, privacy)"] --> A["2. Architecture<br/>kernel / user split,<br/>draw the boxes"]
+  A --> P["3. Main path<br/>with numbers"]
+  P --> D["4. Key decisions<br/>and failure modes"]
+  D --> M["5. Measure<br/>and roll out"]
+```
+*Figure 12.1: spend the first 5 minutes on step 1. Interviewers judge whether your numbers drive your design.*
+
+1. **Requirements and budgets.** Turn adjectives into numbers: "fast" becomes "first response < 500 ms", "battery-friendly" becomes "≤ 5 mW while listening". Say what must never happen (brick, lose audio privacy, jank the UI).
+2. **Architecture.** Draw the boxes and say which live in the kernel (drivers, mechanisms, enforcement) and which in user space (policy, decisions, anything that can crash and restart).
+3. **Main path with numbers.** Walk one request end to end with a rough time or size per step.
+4. **Key decisions and failure modes.** For each fork in the design, name the alternative and why you didn't pick it. Then list how it breaks: power loss, crash, attacker, overload.
+5. **Measure and roll out.** Metrics that prove it works in the field, a staged rollout, and a kill switch.
+
+The five walkthroughs in one line each:
+
+- **12.1 Updates that can't brick:** two slots; write the idle one; boot it with a try counter; commit only after a health check; bump the rollback counter only after commit.
+- **12.2 Memory pressure with an on-device model:** map weights read-only from a file so they're droppable clean pages; protect them with `memory.min` only while in use; zram for anonymous memory; a PSI-driven killer acts before the UI stalls; watch refaults for thrashing.
+- **12.3 Always-listening wake word:** a low-power audio DSP listens while the main CPU sleeps; a cheap first stage wakes the CPU, which confirms with a bigger model; hold a wakeup source so the system can't re-suspend mid-handoff.
+- **12.4 Crash and telemetry pipeline:** pstore for kernel panics, a watchdog for hangs, minidumps with build IDs for user space; symbolicate on the server; upload aggregated, consented data; crash rates gate the update rollout.
+- **12.5 App/agent sandbox and permission broker:** untrusted code gets an empty sandbox; a small broker checks kernel-supplied identity and user consent, then hands back a file descriptor for exactly one resource; revocable resources are streamed, not handed over.
+
+**As a VMM engineer:** you've done this kind of design for a fleet (live migration that can't lose a VM, memory overcommit, crash triage across hosts). The device version swaps "fleet capacity" for "one battery and 8 GB", and "roll back the host" for "the user can't call support".
 
 ## 12.1 Updates that can't brick the device
 
-**Requirements.** The update is atomic. Losing power at any instant leaves a bootable device. Images are verified. A build that fails to boot rolls back by itself. The user keeps using the device during install.
+**Prompt:** "Design OTA updates for the device."
 
-![Figure 12.1: A/B update flow · commit or fall back](../figures/fig-12-1-ab-update.png)
+**1. Requirements and budgets.**
 
-Figure 12.1. Slot A is untouched until slot B has booted and passed its health check, so every failure path ends on a working system.
+- Atomic: the device runs either the old or the new version, never a mix.
+- Power can be cut at any instant, and the device must still boot.
+- Only signed images install; an attacker can't downgrade to an old vulnerable image.
+- A build that fails to boot, or boots broken, rolls back by itself.
+- The user keeps using the device during install; the only downtime is one reboot.
+- Budget example: a 2 GB system image, a 300 MB compressed delta, flash wear and storage both limited.
 
-**Design.**
+**2. Architecture.** Two copies (**slots** A and B) of every updatable partition: bootloader stages after the ROM, kernel, system image. An update agent in user space downloads and writes the **inactive** slot; the bootloader chooses which slot to boot from a small metadata block.
 
-- **Two slots.** The running system is never modified. The update is written to the inactive slot in the background.
-- **Bootloader state per slot:** a priority, a tries-remaining counter and a "successful" flag. The bootloader decrements the counter each attempt and falls back when it reaches zero.
-- **Commit is a separate step.** After booting the new slot, user space runs health checks (critical services up, no crash loop for a few minutes) and only then marks it successful.
-- **Verification:** the payload signature is checked before writing, and dm-verity checks every block at run time (section 8.5).
-- **Rollback counter:** raise the minimum allowed version only after the new slot is committed. Raise it earlier and you've destroyed your own fallback.
-- **Space:** two full copies double the system partitions. Android's Virtual A/B instead writes the update as compressed copy-on-write snapshots and merges them after a successful boot ([AOSP](https://source.android.com/docs/core/ota/virtual_ab)).
-- **Rollout:** ship to 1%, then 10%, then everyone, with automatic halt when boot-failure or crash telemetry rises.
+![Figure 12.2: A/B update flow](../figures/fig-12-1-ab-update.png)
+*Figure 12.2: slot A is untouched until slot B has booted and passed its health check, so every failure path ends on a working system.*
+
+Each slot's metadata holds a priority, a tries-remaining counter and a "successful" flag. The bootloader picks the highest-priority bootable slot and decrements its counter on every attempt:
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> Writing: update starts
+  Writing --> Unbootable: power cut or bad payload
+  Writing --> Trying: verified, tries = 3
+  Trying --> Unbootable: tries reach 0
+  Trying --> Successful: health check passes
+  Successful --> [*]: bump rollback index
+  Trying: Trying (each boot attempt does tries - 1)
+  Unbootable: Unbootable (bootloader boots A)
+```
+*Figure 12.3: slot B's life. Only "Successful" is final; every other state falls back to A.*
+
+**3. Main path.**
+
+1. Download in the background, resumably (HTTP range requests), with each chunk's hash checked. Run the writer at low I/O and CPU priority in its own cgroup so the UI doesn't notice. Require battery > ~30% or a charger.
+2. Verify the whole payload's signature before writing anything.
+3. Write slot B; verify what was written.
+4. Mark B active with tries = 3; reboot when the user is idle.
+5. The bootloader verifies B's signature; the kernel verifies every system block on read with dm-verity (Chapter 8).
+6. After boot, user space runs health checks: critical services up, no crash loop for a few minutes, network and UI alive. Only then mark B successful.
+7. Raise the stored rollback index to B's version.
+
+**4. Key decisions and trade-offs.**
+
+| Scheme | Extra storage | Brick risk | Downtime |
+| --- | --- | --- | --- |
+| A/B slots | A second full copy of the system | Very low | One reboot |
+| Virtual A/B (Android) | Compressed copy-on-write snapshot, merged after a good boot | Very low | One reboot, plus a background merge |
+| Single slot + recovery partition | Small recovery image | Higher: a failed install needs recovery to finish | Minutes, device unusable |
+
+- **A/B vs Virtual A/B:** two full copies double system storage. Virtual A/B writes the update as a snapshot and merges it after commit, saving space at the cost of a more complex merge that must itself survive power loss ([AOSP](https://source.android.com/docs/core/ota/virtual_ab)).
+- **Full vs delta payloads:** deltas are smaller to download but depend on the exact source build; keep full images as the fallback.
+- **When to bump the rollback index:** only after commit. Bump it before and the fallback slot becomes "too old" to boot: you've destroyed your own safety net.
+- **User data across a rollback:** the old version must still read the data. Don't migrate data formats until commit, or write both formats during a transition.
+- **Updating the bootloader itself:** A/B it too where the ROM supports choosing, and keep the first stage tiny and rarely changed.
+
+**5. Failure modes.**
 
 | Failure | What happens |
 | --- | --- |
-| Power cut while writing | The inactive slot is incomplete and was never marked bootable |
-| Image doesn't boot | Tries run out; the bootloader boots the old slot |
-| Boots but is broken | Health check never commits; next reboot falls back |
-| Old image replayed by an attacker | Signature is valid but the version is below the rollback counter |
+| Power cut while writing | Slot B is incomplete and was never marked bootable; A keeps running |
+| New image doesn't boot | Tries run out; the bootloader boots A |
+| Boots but is broken | Health check never commits; the next reboot falls back |
+| Attacker replays an old signed image | Signature is valid, but its version is below the rollback index |
 | Flash corruption later | dm-verity detects it; error correction may repair it |
+| Bad build reaches the fleet | Staged rollout halts on telemetry (12.4) |
 
-**Follow-ups to expect:** how user data survives a rollback (data-format changes must stay readable by the old version until commit); how to update the bootloader itself; how to make the download resumable.
+**6. Measure and roll out.** Install success rate, time to install, boot success after update, automatic rollback rate, crash rate per build, share of the fleet on the latest version. Roll out 1% → 10% → 100%, halting automatically when boot failures or crash rates rise.
 
 ## 12.2 Memory pressure with an on-device model
 
-**Example budget:** 8 GB of RAM and a model with 3 GB of weights.
+**Prompt:** "The device runs a 3 GB on-device model next to normal apps on 8 GB of RAM. Design memory management so the UI never stutters."
+
+**1. Requirements and budgets.**
+
+- The foreground UI never waits on reclaim (no direct reclaim in the UI thread, section 5.10).
+- The assistant's time to first token after idle stays under ~1 s.
+- No OOM kills of the foreground app; background apps may be killed, in priority order.
+- Flash wear is bounded: no constant re-reading of the weights.
 
 | Consumer | Example size | Kind of memory |
 | --- | --- | --- |
 | Kernel and system services | 1.5 GB | Mixed |
 | Model weights | 3 GB | File-backed, read-only |
-| Model working state | 1 GB | Anonymous |
+| Model working state (KV cache, activations) | 1 GB | Anonymous |
 | Foreground app | 1 GB | Mostly anonymous |
 | Cached apps and page cache | 1.5 GB | Reclaimable |
 
-**Design.**
+Two kinds of memory drive every decision: **file-backed clean pages** (a copy of something on flash; the kernel can drop them instantly and re-read later) and **anonymous pages** (heap and stacks; they can only be freed by killing the owner or compressing them into swap/zram).
 
-- **Map the weights read-only from a verified file.** They're clean page cache, so the kernel can drop them without swap and re-read them later.
-- **Decide when they may be dropped.** While the assistant is active, protect them with `memory.min` on its cgroup or with `mlock()`. When it's idle, release the protection and let reclaim take them.
-- **zram for anonymous memory**, with a high `swappiness`, because compressing is cheaper than re-reading flash.
-- **One cgroup per app**, with `memory.high` on background groups so they're throttled before they hurt the foreground.
-- **A user-space killer on PSI** that removes cached apps in priority order before the UI stalls (section 1.4).
-- **Accelerator memory** is often not charged to any cgroup. Track it separately or the budget is fiction.
+**2. Architecture.** Kernel mechanisms: page cache, reclaim, zram, cgroup v2 memory controls, PSI (pressure stall information: the share of time tasks were stalled waiting for memory). User-space policy: a memory manager daemon (like Android's lmkd) that reads PSI and kills or trims by priority, plus the model runtime that can unload on request.
 
-**Failure mode to name: thrashing.** If the weights are evicted and refaulted repeatedly, every response is slow and the flash wears. Detect it from the refault rate and act decisively: kill cached apps, or unload the model on purpose.
+```mermaid
+flowchart LR
+  N["1. kswapd drops<br/>clean page cache"] --> Z["2. Idle apps'<br/>anon pages<br/>into zram"]
+  Z --> H["3. Background<br/>cgroups hit<br/>memory.high"]
+  H --> T["4. PSI over<br/>threshold: kill<br/>cached apps"]
+  T --> U["5. Assistant idle:<br/>drop weight<br/>protection / unload"]
+  U --> O["6. Last resort:<br/>kernel OOM killer"]
+```
+*Figure 12.4: the pressure ladder, from "normal" (free memory above the watermarks) to last resort. Each rung costs the user less than the next; the design goal is that the last rung never fires.*
 
-**Metrics:** PSI `some` and `full`, direct-reclaim counts, time to first token after idle, kills per day.
+**3. Main path.**
+
+1. **Map the weights** read-only with `mmap()` from a verified file. They're clean page-cache pages: shared, never swapped, droppable under pressure.
+2. **While the assistant is active**, protect them: put the runtime in a cgroup whose `memory.min` covers the weights plus working state, so reclaim skips it.
+3. **When idle**, lower `memory.min` to zero; under pressure, reclaim drops the weights first. Cold start then costs a re-read (3 GB at ~1–2 GB/s flash ≈ 2–3 s, so pre-warm on a likely trigger such as the wake word, 12.3).
+4. **Anonymous memory** of background apps goes to **zram** (compressed swap in RAM, roughly 2–3× compression): compressing is cheaper than reading flash and doesn't wear it.
+5. **A user-space killer** registers PSI triggers (e.g. `some 150000 1000000`: 150 ms of stall within 1 s) on `/proc/pressure/memory` and kills cached apps by priority before the UI starts stalling.
+
+**4. Key decisions and trade-offs.**
+
+- **`mmap` vs reading weights into the heap:** mmap pages are droppable and shared; heap pages would need zram or a kill to free. Cost: first-touch page faults, so prefetch with `madvise(MADV_WILLNEED)` when you expect use.
+- **`memory.min` vs `mlock()`:** `mlock` pins pages absolutely and is easy to leak; `memory.min` is a cgroup protection the policy daemon can raise and lower, and it's accounted per group.
+- **zram vs swap on flash:** zram costs CPU but no wear and little latency; flash swap wears the device and adds I/O stalls.
+- **User-space killer vs kernel OOM killer:** the kernel kills only after reclaim has failed, usually after seconds of thrashing; a PSI-driven daemon acts on early stall and knows app priorities.
+- **Accelerator memory:** NPU/GPU buffers (`dma-buf`, carve-outs) are often not charged to any cgroup. Track them separately or the budget is fiction. Large contiguous buffers may need a reserved CMA region (memory lent to movable pages until a driver needs it contiguous).
+- **Bridge from VMM land:** this is guest-memory overcommit on one machine. Unloading the model is like inflating a balloon; file-backed weights are like file-backed guest RAM that the host can drop and re-fault.
+
+**5. Failure modes.**
+
+- **Thrashing:** weights evicted and re-read repeatedly; every response is slow and flash wears. Detect it from `workingset_refault_file` in `/proc/vmstat` and act decisively: kill cached apps, or unload the model on purpose.
+- **Killer too late:** PSI thresholds too lax; the UI janks before kills start. Tune on real traces.
+- **Protection too big:** `memory.min` larger than what's left starves everything else into OOM. Cap it and release it on idle.
+- **Leak in the runtime:** anonymous growth inside the assistant's cgroup; `memory.max` on that group turns it into a contained OOM instead of a device-wide one.
+
+**6. Measure.** PSI `some`/`full` for memory, direct-reclaim stalls (`allocstall_*`), refault rate, kills per day by reason and priority, time to first token warm and cold, UI frame-time p99 during model use.
 
 ## 12.3 Always-listening wake word on a power budget
 
-**Budget by arithmetic.** Suppose a 5 Wh battery and a 5-day standby target. That allows 5 Wh / 120 h, about 42 mW, for everything. The listening path gets a small slice of that, so the main processor can't be the one listening.
+**Prompt:** "The device listens for a wake word all day on battery. Design it."
 
-**Design.**
+**1. Requirements and budgets.** Do the arithmetic out loud: a 5 Wh battery and a 5-day standby target allow 5 Wh / 120 h ≈ **42 mW for everything**. The main application processor (AP) draws hundreds of milliwatts awake, so it can't be the one listening. Give the listening path a small slice, say ≤ 5 mW. Other requirements: wake-to-response < 500 ms, few false wakes (each costs battery), and audio stays on the device until the wake word is heard.
 
-1. The microphone feeds a **low-power audio processor** running small firmware. It runs a tiny first-stage detector continuously.
-2. The main processor stays in suspend-to-idle.
-3. On a detection, the audio processor raises a **wakeup interrupt** and hands over a buffer holding the last second or two of audio.
-4. The main processor resumes, runs a larger second-stage model on that buffer to confirm, and then starts the assistant.
+**2. Architecture.**
 
-**Kernel pieces.**
+- A **low-power audio DSP** (a small separate processor) runs firmware with a tiny first-stage detector, continuously.
+- The **AP** stays in suspend-to-idle (Chapter 7) until the DSP raises a wakeup interrupt.
+- The kernel's **remoteproc** framework (loads, starts and restarts firmware on a co-processor) manages the DSP; **rpmsg** (a message channel to co-processor firmware over shared memory) carries control messages; audio moves through a shared-memory ring buffer.
 
-- The interrupt is armed with `enable_irq_wake()`. The driver holds a wakeup source until user space has read the event, so the system can't fall back asleep in between (section 7.4).
-- The kernel's `remoteproc` framework loads and restarts the audio processor's firmware, and `rpmsg` carries messages to it. Audio moves through a shared-memory ring.
-- Stage one is tuned to miss nothing; stage two rejects false triggers. Two stages let the cheap one be sloppy.
+```mermaid
+sequenceDiagram
+  participant Mic
+  participant DSP as Audio DSP (always on)
+  participant K as AP kernel (suspended)
+  participant S as Wake service (user space)
+  Mic->>DSP: continuous audio
+  DSP->>DSP: stage 1 detector: maybe the wake word
+  DSP->>K: wakeup IRQ + ring holds last ~2 s of audio
+  K->>K: resume (~50 ms), driver holds a wakeup source
+  K->>S: event readable on the device fd
+  S->>S: stage 2 model on the buffered audio (~100 ms)
+  alt confirmed
+    S->>S: start assistant, stream live audio
+  else false trigger
+    S->>K: release, system suspends again
+  end
+```
+*Figure 12.5: the cheap detector is allowed to be sloppy because the AP double-checks; the buffered audio means nothing said before the wake is lost.*
+
+**3. Main path and latency budget.**
 
 | Step | Example budget |
 | --- | --- |
-| Resume from suspend-to-idle | 50 ms |
-| Audio path and second-stage model ready | 100 ms |
-| Second-stage confirmation | 100 ms |
-| First audible or visible response | Under 500 ms total |
+| Stage 1 detection on the DSP | Continuous; fires within ~200 ms of the word ending |
+| AP resume from suspend-to-idle | ~50 ms |
+| Audio path and stage 2 model ready | ~100 ms |
+| Stage 2 confirmation | ~100 ms |
+| First audible or visible response | < 500 ms total |
 
-**Privacy.** Audio stays inside the audio processor until a trigger. A hardware mute switch and a hard-wired indicator light can't be overridden by software. SELinux limits which process may open the microphone.
+**4. Key decisions and the kernel pieces.**
 
-**Failure modes:** a wake lost to the suspend race; firmware crash (watchdog plus `remoteproc` restart); false-wake storms that drain the battery (rate-limit them and count wakes in telemetry).
+- **Two stages:** stage 1 is tuned to miss nothing (high recall, cheap); stage 2 rejects false triggers (precision). One big model on the DSP would blow the power budget; one model on the AP would require it awake.
+- **The suspend race:** between the IRQ and user space reading the event, the system could go back to sleep. The driver arms the interrupt as a wake source with `enable_irq_wake()` (lets this IRQ wake the system from suspend) and calls `pm_stay_awake()` (holds a wakeup source that blocks suspend) until user space has consumed the event, then `pm_relax()`. Chapter 7 covers wakeup sources.
+- **Suspend-to-idle vs deeper suspend:** deeper states save more but resume slower; pick by the latency budget.
+- **Pre-warm on wake:** start paging in the assistant model's weights (12.2) as soon as stage 1 fires, in parallel with stage 2.
+
+**5. Failure modes.**
+
+- **Lost wake** from the suspend race above.
+- **DSP firmware crash:** the DSP's watchdog fires; remoteproc reloads the firmware and the service re-arms. Count these.
+- **False-wake storm** (TV in the background): battery drains. Rate-limit wakes, back off stage 1 sensitivity, and count wakes in telemetry.
+- **Privacy:** audio stays in the DSP until a confirmed trigger. A hardware mute switch cuts the mic electrically, and a hard-wired indicator light can't be overridden by software. SELinux allows only the wake service to open the audio device.
+
+**6. Measure.** False accepts per hour, false rejects (missed wakes) from opt-in testing, wake-to-response p50/p95, standby power in mW, AP wakeups per day and their causes.
 
 ## 12.4 Crash and telemetry pipeline
 
-**Requirements.** Learn about every kernel panic, watchdog reset and user-space crash in the field, without uploading user content and without the pipeline depending on the thing that crashed.
+**Prompt:** "Design crash reporting and telemetry for the device fleet."
 
-**On the device.**
+**1. Requirements.** Learn about every kernel panic, watchdog reset and user-space crash in the field; never upload user content; work even when the thing that crashed is the OS itself; cost little battery, data and flash; respect consent.
 
-- **Kernel panics:** the log goes to pstore/ramoops in reserved RAM and is collected after the reboot (section 5.8).
-- **Hard hangs:** a hardware watchdog resets the device, and the bootloader records the reset reason.
-- **User-space crashes:** a crash handler writes a small report with registers and stack traces, not a full memory dump.
-- **Spool:** reports go to a size-capped directory that survives reboot, and upload when the device is on Wi-Fi and charging, if the user has consented.
-- **Symbols stay off the device.** Reports carry build IDs and raw addresses; the server symbolizes them.
+**2. Architecture.**
 
-**On the server.** Group reports by stack signature and build. Compare crash rates between builds and rollout stages. A rising rate halts the staged rollout from 12.1.
+```mermaid
+flowchart LR
+  KP["Kernel panic:<br/>log in pstore/ramoops"] --> COL["Collector<br/>(starts early in boot)"]
+  WD["Hang: watchdog reset,<br/>reason recorded"] --> COL
+  UC["App crash: minidump<br/>with build IDs"] --> COL
+  COL --> SP["Spool: size-capped,<br/>survives reboot"]
+  SP -->|"consented, scrubbed,<br/>Wi-Fi + charging"| SRV["Server: symbolicate<br/>by build ID, group by<br/>stack signature"]
+  SRV --> R["Crash rates per build<br/>and rollout stage"]
+  R -->|"rate up"| OTA["Halt OTA<br/>rollout (12.1)"]
+```
+*Figure 12.6: three crash sources feed one collector; the server, not the device, turns addresses into function names; crash rates feed back into update rollout.*
 
-**Privacy.** No memory contents by default, scrubbed log lines, aggregated counters in place of raw events, and a retention limit.
+**3. Main path.**
 
-**Failure mode to name: the boot crash loop.** If the device crashes before the uploader starts, nothing gets reported. So the bootloader counts failed boots and triggers the fallback, and a minimal early-boot collector saves the previous boot's pstore records first.
+- **Kernel panic:** `panic_on_oops=1`; the panic log lands in pstore/ramoops (reserved RAM that survives a warm reboot); after reboot the collector copies `/sys/fs/pstore/*` into the spool (section 5.9).
+- **Hard hang:** the hardware watchdog resets the device; the bootloader records the reset reason, which the collector reads.
+- **User-space crash:** the kernel's `core_pattern` pipes the dump to a handler that writes a **minidump** (registers, stacks, loaded modules with build IDs, a little memory near the fault), not a full core (Chapter 18).
+- **Upload:** batched when on Wi-Fi and charging, only if the user consented; scrubbed of paths and memory contents.
+- **Server:** symbolicate with stored symbols matched by build ID, group by stack signature, compare crash rates across builds and rollout stages.
+
+**4. Key decisions and trade-offs.**
+
+- **Minidump vs full core dump:** minidumps are kilobytes and carry little user data; full cores are hundreds of MB and full of user content. Allow full dumps only on internal dogfood devices.
+- **Symbolicate on server, not device:** symbols are large and the device shouldn't ship them; build IDs make matching exact.
+- **Crash handler out of process** (the Crashpad model): a crashed process can't be trusted to write its own report. A separate handler reads its memory.
+- **Privacy:** collect signatures and counters, not content. Aggregate on device; upload counts only above a threshold (k-anonymity) or with calibrated noise (differential privacy); retention limits; let users see what's sent.
+- **Sampling:** at fleet scale, sample frequent identical crashes and keep every new signature.
+
+**5. Failure modes.**
+
+- **Boot crash loop:** if the device crashes before the uploader starts, nothing gets reported. The bootloader counts failed boots and falls back (12.1), and the collector runs early and saves the previous boot's pstore records first.
+- **Report storm:** one bug crashing every second fills the spool and wears flash. Dedupe by signature and rate-limit per signature.
+- **Spool full or corrupt:** cap size, drop oldest, write atomically (write temp file, `fsync`, rename; Chapter 17).
+- **Wrong clock:** wall time may be unset after a reset; stamp reports with boot ID and monotonic time too.
+
+**6. Measure.** Crash-free devices and sessions per build, kernel panics and watchdog resets per 1,000 device-days, time from release to detecting a regression, share of crashes with fully symbolicated stacks, upload success rate.
+
+## 12.5 App/agent sandbox and permission broker
+
+**Prompt:** "Third-party apps and an on-device agent run code we didn't write. They sometimes need the mic, camera, files or network. Design the sandbox and the permission system."
+
+**1. Requirements and budgets.**
+
+- Untrusted code can do nothing sensitive by default; each sensitive access is granted explicitly, scoped, auditable and revocable.
+- The user is asked only when it matters (consent fatigue makes prompts useless), and can't be tricked by a fake prompt.
+- Grants are fast: under ~50 ms when no prompt is needed.
+- A compromised app or agent can't reach other apps' data, and can't use the broker to do so (no *confused deputy*: a privileged service tricked into using its authority for a caller who lacks it).
+- Agents add a twist: their *intent* can be hijacked by content they read (prompt injection), so grants should be tied to the task the user asked for.
+
+**2. Architecture.**
+
+- **Sandbox** per app or agent task (section 8.8): own UID and SELinux domain, private namespaces, seccomp allow-list, cgroup limits; a lightweight VM for the riskiest code.
+- **Broker:** a small, trusted user-space service (ideally memory-safe, e.g. Rust) in its own domain, not root. It owns the policy decision.
+- **Resource services:** audio, camera, files, network each run as separate services that actually touch the hardware or data. The broker tells them to open a stream for a caller.
+- **Consent UI:** drawn by the system compositor on a surface apps can't overlay or spoof, accepting only real user input.
+- **Policy store and audit log:** grants with scope and expiry; an append-only log the user can view.
+
+```mermaid
+sequenceDiagram
+  participant A as Agent (sandboxed)
+  participant B as Broker
+  participant K as Kernel
+  participant UI as Consent UI (system)
+  participant AU as Audio service
+  A->>B: request "microphone" over Unix socket
+  B->>K: who is my peer? (SO_PEERPIDFD, SO_PEERSEC)
+  K-->>B: pidfd, UID, SELinux context
+  B->>B: policy: is there a live grant for this task?
+  B->>UI: no grant: ask the user
+  UI-->>B: "Allow while this task runs"
+  B->>AU: open a stream for this caller
+  AU-->>B: fd of a socket/pipe that AU feeds
+  B-->>A: pass fd (SCM_RIGHTS), indicator on
+  Note over A,AU: revoke or task ends: AU stops feeding and closes, agent sees EOF, indicator off
+```
+*Figure 12.7: identity comes from the kernel, permission is an fd, and revocation works because the broker handed out a stream it controls, not the device itself.*
+
+**3. Main path.**
+
+1. The sandboxed code connects to the broker's Unix socket (or Binder) and asks for a resource.
+2. The broker gets the caller's identity from the kernel: `SO_PEERPIDFD` (a pidfd for the peer, immune to PID reuse) and `SO_PEERSEC` (the peer's SELinux label). It never trusts a name in the message.
+3. It checks policy: is this app/task allowed to ask at all; is there an unexpired grant?
+4. If needed, the consent UI asks the user with a specific, scoped question ("Allow *Notes agent* to use the microphone *while this task runs*?").
+5. The broker asks the resource service to open a stream and receives a file descriptor, which it passes to the caller with `SCM_RIGHTS` (passing an open fd over a Unix socket).
+6. The privacy indicator stays on while the stream is open; every grant is logged.
+
+**4. Key decisions and trade-offs.**
+
+- **Capabilities (fds) vs name-based checks:** passing an fd grants exactly one object and avoids time-of-check/time-of-use races on paths. Checking a path then letting the caller open it invites races.
+- **Revocation:** Linux can't take back an fd once passed (there's no general `revoke()`). So for revocable resources (mic, camera, location), hand out a **stream the broker or a service controls** (a socket, pipe or shared ring it feeds) instead of the device node; revoking means it stops feeding and closes its end. For files, pass an fd to just that file, opened read-only if possible.
+- **Path handling inside the broker:** when it must open a path for a caller, resolve it with `openat2()` and `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS` (refuse anything that escapes the allowed directory), so symlinks can't turn the broker into a confused deputy.
+- **Grant scope:** one-time, while-in-use, or per-task for agents, expiring when the task ends. Per-task scope limits what a prompt-injected agent can do with a grant it already has.
+- **Process sandbox vs VM:** process sandbox for first-party and vetted apps (fast, small); VM for code fetched at run time (survives a kernel exploit; section 8.8).
+- **Small broker:** keep policy logic in a small audited service; put parsing of complex data elsewhere. The broker is the most valuable target on the device.
+
+**5. Failure modes.**
+
+| Failure | Defence |
+| --- | --- |
+| Confused deputy (broker opens a path the caller can't) | Resolve with the caller's restrictions (`openat2` + `RESOLVE_BENEATH`); pass fds, not paths |
+| Spoofed identity, PID reuse | Kernel-supplied credentials; pidfds, not PIDs |
+| Fake or overlaid consent prompt | Prompt drawn by the compositor on a protected layer; ignore synthetic input |
+| Prompt-injected agent requests access | Task-scoped grants, clear prompts naming the task, rate limits on requests |
+| Broker overloaded or hung | Per-caller rate limits, bounded queues, timeouts; supervisor restarts it |
+| Broker crash | Fail closed: no broker, no new grants; existing streams keep their own lifetime |
+
+**6. Measure.** Grant latency p95 with and without prompts; prompts per user per day (too many means fatigue); denial and revocation rates per permission; seccomp and SELinux denials per app build (spikes mean a bug or an attack); broker crash and restart counts; fuzzing coverage of the broker's IPC parser.
+
+**How to say it as a VMM engineer:** "It's the same shape as a VMM: untrusted guest code, a narrow interface, and a privileged side that validates every request and hands out the minimum. The broker is my virtio device model; the fd it returns is the queue it controls."
+
+## Self-test
+
+1. What are the five steps of the answer frame?
+   <details><summary>Answer</summary>Requirements and budgets; architecture (kernel/user split); main path with numbers; key decisions and failure modes; measure and roll out.</details>
+2. In an A/B update, why bump the rollback index only after commit?
+   <details><summary>Answer</summary>Bumping earlier makes the old slot "too old" to boot, destroying the fallback if the new slot fails.</details>
+3. Power is cut halfway through writing slot B. What happens on the next boot?
+   <details><summary>Answer</summary>Nothing bad: B was never marked bootable, so the bootloader boots A as before, and the agent restarts the update.</details>
+4. Why map model weights from a file instead of loading them into the heap?
+   <details><summary>Answer</summary>File-backed clean pages can be dropped instantly under pressure and re-read later; heap pages need zram or a kill to free.</details>
+5. How do you detect thrashing on the device, and what do you do?
+   <details><summary>Answer</summary>A high refault rate (`workingset_refault_file`) and rising PSI. Act decisively: kill cached apps, or unload the model deliberately.</details>
+6. Why can't the main CPU listen for the wake word? Show the arithmetic.
+   <details><summary>Answer</summary>5 Wh over 120 h of standby is ~42 mW for everything; an awake AP draws hundreds of mW. A DSP at a few mW must listen.</details>
+7. What is the suspend race in wake-word handling and how is it closed?
+   <details><summary>Answer</summary>The system could re-suspend between the wake IRQ and user space reading the event. The driver holds a wakeup source (`pm_stay_awake()`) until the event is consumed.</details>
+8. Why minidumps and server-side symbolication?
+   <details><summary>Answer</summary>Small, little user data, no symbols shipped on device; build IDs let the server match exact symbols.</details>
+9. The device crashes during early boot every time. How does your pipeline learn about it?
+   <details><summary>Answer</summary>The bootloader counts failed boots and falls back to the other slot; the collector starts early and uploads the saved pstore records from the failed boots.</details>
+10. Why does the permission broker hand out a stream instead of the mic device's fd?
+    <details><summary>Answer</summary>A passed fd can't be revoked on Linux. A stream the audio service feeds can be cut off at any time, which makes revocation and the privacy indicator reliable.</details>
+11. How does the broker know who is calling, safely?
+    <details><summary>Answer</summary>From the kernel: `SO_PEERPIDFD`/`SO_PEERCRED` and `SO_PEERSEC` on a Unix socket, or Binder's caller identity; never from the message.</details>
+12. What is a confused deputy, and how does the broker avoid being one?
+    <details><summary>Answer</summary>A privileged service tricked into using its own authority for a caller. Resolve caller-supplied paths with `openat2()` and `RESOLVE_BENEATH`, check the caller's rights, and pass fds rather than acting on names.</details>

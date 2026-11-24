@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="430" viewBox="0 0 960 430" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="960" height="430" fill="#fff"/>
+  <text x="480" y="30" text-anchor="middle" font-size="17" font-weight="bold">A 48-bit virtual address with 4 KB pages: four 9-bit table indices + a 12-bit offset</text>
+  <g stroke="#333">
+    <rect x="30" y="55" width="140" height="56" fill="#ddd"/>
+    <rect x="170" y="55" width="150" height="56" fill="#dfe8f7"/>
+    <rect x="320" y="55" width="150" height="56" fill="#e2f1e2"/>
+    <rect x="470" y="55" width="150" height="56" fill="#fbefd9"/>
+    <rect x="620" y="55" width="150" height="56" fill="#f1e4f7"/>
+    <rect x="770" y="55" width="160" height="56" fill="#fff6b8"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="100" y="78" font-weight="bold">bits 63–48</text>
+    <text x="100" y="99" font-size="13">copies of bit 47</text>
+    <text x="245" y="78" font-weight="bold">47–39</text><text x="245" y="99" font-size="13">9 bits</text>
+    <text x="395" y="78" font-weight="bold">38–30</text><text x="395" y="99" font-size="13">9 bits</text>
+    <text x="545" y="78" font-weight="bold">29–21</text><text x="545" y="99" font-size="13">9 bits</text>
+    <text x="695" y="78" font-weight="bold">20–12</text><text x="695" y="99" font-size="13">9 bits</text>
+    <text x="850" y="78" font-weight="bold">11–0</text><text x="850" y="99" font-size="13">12 bits</text>
+  </g>
+  <g text-anchor="end" font-weight="bold" fill="#333">
+    <text x="160" y="145">Linux name</text>
+    <text x="160" y="172">x86-64</text>
+    <text x="160" y="199">arm64</text>
+    <text x="160" y="236">Example</text>
+  </g>
+  <g text-anchor="middle">
+    <text x="245" y="145">PGD index</text><text x="395" y="145">PUD index</text><text x="545" y="145">PMD index</text><text x="695" y="145">PTE index</text><text x="850" y="145">byte in page</text>
+    <text x="245" y="172">PML4</text><text x="395" y="172">PDPT</text><text x="545" y="172">PD</text><text x="695" y="172">PT</text><text x="850" y="172">offset</text>
+    <text x="245" y="199">level 0</text><text x="395" y="199">level 1</text><text x="545" y="199">level 2</text><text x="695" y="199">level 3</text><text x="850" y="199">offset</text>
+  </g>
+  <line x1="30" y1="214" x2="930" y2="214" stroke="#ccc"/>
+  <g text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="14">
+    <text x="245" y="236">254</text><text x="395" y="236">72</text><text x="545" y="236">418</text><text x="695" y="236">359</text><text x="850" y="236">0xabc</text>
+  </g>
+  <text x="30" y="262" font-size="13" fill="#444">Example address 0x7f12_3456_7abc. Bits 63–48 all 0 = user space; all 1 = kernel space (arm64 picks TTBR0 vs TTBR1 from them).</text>
+  <text x="30" y="300" font-weight="bold">Other layouts: same idea, different widths</text>
+  <g fill="#222">
+    <text x="40" y="326">• x86-64 5-level paging (LA57): 57-bit addresses, one extra 9-bit level (bits 56–48) on top, 128 PB.</text>
+    <text x="40" y="350">• arm64, 16 KB pages: 14-bit offset; a 16 KB table holds 2048 entries, so 11 bits per level.</text>
+    <text x="40" y="374">• arm64, 64 KB pages: 16-bit offset; 8192 entries per table, 13 bits per level; 48 bits fit in 3 levels.</text>
+    <text x="40" y="398">• arm64, 4 KB pages, 39-bit addresses (common on older Android): 3 levels, level 0 dropped.</text>
+  </g>
+</svg>

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="960" height="420" fill="#fff"/>
+  <text x="480" y="28" text-anchor="middle" font-size="17" font-weight="bold">Address-space map: split at start and end, act on the middle, merge equal neighbours</text>
+
+  <!-- page grid: 0x1000 at x=300, 140 px per page -->
+  <g font-size="13" fill="#555" text-anchor="middle">
+    <text x="300" y="62">0x1000</text><text x="440" y="62">0x2000</text><text x="580" y="62">0x3000</text><text x="720" y="62">0x4000</text><text x="860" y="62">0x5000</text>
+  </g>
+  <g stroke="#ddd"><line x1="300" y1="68" x2="300" y2="380"/><line x1="440" y1="68" x2="440" y2="380"/><line x1="580" y1="68" x2="580" y2="380"/><line x1="720" y1="68" x2="720" y2="380"/><line x1="860" y1="68" x2="860" y2="380"/></g>
+
+  <!-- row 1 -->
+  <text x="20" y="100" font-weight="bold">1. map_fixed</text>
+  <text x="20" y="118" font-size="13">(0x1000, 4 pages, RW)</text>
+  <rect x="300" y="82" width="560" height="44" fill="#cfe8cf" stroke="#333"/>
+  <text x="580" y="109" text-anchor="middle">[0x1000, 0x5000) RW: one range</text>
+
+  <!-- row 2 -->
+  <text x="20" y="175" font-weight="bold">2. protect</text>
+  <text x="20" y="193" font-size="13">(0x2000, 1 page, R)</text>
+  <rect x="300" y="157" width="140" height="44" fill="#cfe8cf" stroke="#333"/>
+  <rect x="440" y="157" width="140" height="44" fill="#f9d9a8" stroke="#333"/>
+  <rect x="580" y="157" width="280" height="44" fill="#cfe8cf" stroke="#333"/>
+  <g text-anchor="middle"><text x="370" y="184">RW</text><text x="510" y="184">R</text><text x="720" y="184">RW</text></g>
+  <text x="440" y="218" text-anchor="middle" font-size="12" fill="#b03a2e">split</text>
+  <text x="580" y="218" text-anchor="middle" font-size="12" fill="#b03a2e">split</text>
+
+  <!-- row 3 -->
+  <text x="20" y="255" font-weight="bold">3. protect</text>
+  <text x="20" y="273" font-size="13">(0x2000, 1 page, RW)</text>
+  <rect x="300" y="237" width="560" height="44" fill="#cfe8cf" stroke="#333"/>
+  <text x="580" y="264" text-anchor="middle">merged back: equal neighbours never stay apart</text>
+
+  <!-- row 4 -->
+  <text x="20" y="335" font-weight="bold">4. unmap</text>
+  <text x="20" y="353" font-size="13">(0x3000, 1 page)</text>
+  <rect x="300" y="317" width="280" height="44" fill="#cfe8cf" stroke="#333"/>
+  <rect x="580" y="317" width="140" height="44" fill="#fff" stroke="#999" stroke-dasharray="5,4"/>
+  <rect x="720" y="317" width="140" height="44" fill="#cfe8cf" stroke="#333"/>
+  <g text-anchor="middle"><text x="440" y="344">RW</text><text x="650" y="344" fill="#999">hole</text><text x="790" y="344">RW</text></g>
+
+  <text x="480" y="405" text-anchor="middle" font-size="13" fill="#555">Canonical form: sorted, non-overlapping, and no two touching ranges with the same protection.</text>
+</svg>

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="330" viewBox="0 0 900 330" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="900" height="330" fill="#fff"/>
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333"/>
+    </marker>
+  </defs>
+  <text x="450" y="28" text-anchor="middle" font-size="17" font-weight="bold">SPSC ring, RING_SIZE = 8 (shown small)</text>
+
+  <!-- wrap-around arrow above the slots -->
+  <path d="M 770 88 C 770 40, 130 40, 130 88" fill="none" stroke="#888" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#ah)"/>
+  <text x="450" y="80" text-anchor="middle" fill="#666" font-size="13">index = counter &amp; 7, so slot 7 is followed by slot 0</text>
+
+  <!-- slot indices -->
+  <g text-anchor="middle" fill="#555" font-size="13">
+    <text x="130" y="100">0</text><text x="220" y="100">1</text><text x="310" y="100">2</text><text x="400" y="100">3</text>
+    <text x="490" y="100">4</text><text x="580" y="100">5</text><text x="670" y="100">6</text><text x="760" y="100">7</text>
+  </g>
+  <!-- slots -->
+  <g stroke="#333" stroke-width="1.5">
+    <rect x="85"  y="108" width="90" height="50" fill="#f2f2f2"/>
+    <rect x="175" y="108" width="90" height="50" fill="#f2f2f2"/>
+    <rect x="265" y="108" width="90" height="50" fill="#cfe8cf"/>
+    <rect x="355" y="108" width="90" height="50" fill="#cfe8cf"/>
+    <rect x="445" y="108" width="90" height="50" fill="#cfe8cf"/>
+    <rect x="535" y="108" width="90" height="50" fill="#cfe8cf"/>
+    <rect x="625" y="108" width="90" height="50" fill="#f2f2f2"/>
+    <rect x="715" y="108" width="90" height="50" fill="#f2f2f2"/>
+  </g>
+  <g text-anchor="middle" font-size="14">
+    <text x="130" y="138" fill="#999">free</text><text x="220" y="138" fill="#999">free</text>
+    <text x="310" y="138">item 10</text><text x="400" y="138">item 11</text>
+    <text x="490" y="138">item 12</text><text x="580" y="138">item 13</text>
+    <text x="670" y="138" fill="#999">free</text><text x="760" y="138" fill="#999">free</text>
+  </g>
+
+  <!-- tail pointer -->
+  <line x1="310" y1="222" x2="310" y2="164" stroke="#1f5fa8" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="310" y="242" text-anchor="middle" fill="#1f5fa8" font-weight="bold">tail = 10</text>
+  <text x="310" y="261" text-anchor="middle" fill="#1f5fa8">consumer reads here</text>
+  <text x="310" y="279" text-anchor="middle" fill="#1f5fa8">written only by the consumer</text>
+
+  <!-- head pointer -->
+  <line x1="670" y1="222" x2="670" y2="164" stroke="#b03a2e" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="670" y="242" text-anchor="middle" fill="#b03a2e" font-weight="bold">head = 14</text>
+  <text x="670" y="261" text-anchor="middle" fill="#b03a2e">producer writes here</text>
+  <text x="670" y="279" text-anchor="middle" fill="#b03a2e">written only by the producer</text>
+
+  <text x="450" y="315" text-anchor="middle" font-size="14">fill = head − tail = 4   ·   empty: head == tail   ·   full: head − tail == 8</text>
+</svg>

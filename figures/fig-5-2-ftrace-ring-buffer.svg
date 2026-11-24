@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="430" viewBox="0 0 940 430" font-family="Helvetica, Arial, sans-serif">
+  <rect width="940" height="430" fill="#ffffff"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333"/>
+    </marker>
+  </defs>
+  <text x="20" y="32" font-size="18" font-weight="bold" fill="#222">ftrace: one ring of pages per CPU; each CPU writes only its own</text>
+
+  <!-- CPU 0 detailed -->
+  <text x="20" y="128" font-size="15" font-weight="bold" fill="#222">CPU 0</text>
+  <g font-size="13" text-anchor="middle">
+    <rect x="110" y="105" width="80" height="40" fill="#cfe2f3" stroke="#555"/><text x="150" y="123" fill="#222">oldest</text><text x="150" y="139" fill="#222">page</text>
+    <rect x="200" y="105" width="80" height="40" fill="#9fc5e8" stroke="#555"/><text x="240" y="130" fill="#222">events</text>
+    <rect x="290" y="105" width="80" height="40" fill="#9fc5e8" stroke="#555"/><text x="330" y="130" fill="#222">events</text>
+    <rect x="380" y="105" width="80" height="40" fill="#9fc5e8" stroke="#555"/><text x="420" y="130" fill="#222">events</text>
+    <rect x="470" y="105" width="80" height="40" fill="#9fc5e8" stroke="#555"/><text x="510" y="130" fill="#222">events</text>
+    <rect x="560" y="105" width="80" height="40" fill="#6fa8dc" stroke="#555"/><text x="600" y="123" fill="#111">newest</text><text x="600" y="139" fill="#111">(writing)</text>
+    <rect x="650" y="105" width="80" height="40" fill="#ffffff" stroke="#555"/><text x="690" y="130" fill="#666">empty</text>
+    <rect x="740" y="105" width="80" height="40" fill="#ffffff" stroke="#555"/><text x="780" y="130" fill="#666">empty</text>
+  </g>
+  <!-- wrap-around -->
+  <path d="M820,125 L850,125 L850,175 L80,175 L80,125 L108,125" fill="none" stroke="#333" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="465" y="194" font-size="13" text-anchor="middle" fill="#333">ring: after the last page the writer wraps to the first</text>
+  <!-- writer -->
+  <line x1="600" y1="68" x2="600" y2="102" stroke="#c0392b" stroke-width="2" marker-end="url(#a)"/>
+  <text x="600" y="62" font-size="13" text-anchor="middle" fill="#c0392b">writer: any tracepoint hit on CPU 0 (no lock shared with other CPUs)</text>
+  <!-- reader -->
+  <line x1="150" y1="228" x2="150" y2="150" stroke="#1e7b34" stroke-width="2" marker-end="url(#a)"/>
+  <text x="160" y="244" font-size="13" text-anchor="middle" fill="#1e7b34">reader starts at the oldest page</text>
+
+  <!-- other CPUs -->
+  <text x="20" y="300" font-size="15" font-weight="bold" fill="#222">CPU 1</text>
+  <g fill="#9fc5e8" stroke="#555">
+    <rect x="110" y="282" width="40" height="24"/><rect x="155" y="282" width="40" height="24"/><rect x="200" y="282" width="40" height="24"/><rect x="245" y="282" width="40" height="24" fill="#ffffff"/>
+  </g>
+  <text x="20" y="342" font-size="15" font-weight="bold" fill="#222">CPU n</text>
+  <g fill="#9fc5e8" stroke="#555">
+    <rect x="110" y="324" width="40" height="24"/><rect x="155" y="324" width="40" height="24" fill="#ffffff"/><rect x="200" y="324" width="40" height="24" fill="#ffffff"/><rect x="245" y="324" width="40" height="24" fill="#ffffff"/>
+  </g>
+  <text x="110" y="372" font-size="13" fill="#333">size of each ring: buffer_size_kb</text>
+
+  <!-- notes -->
+  <rect x="440" y="262" width="480" height="130" rx="6" fill="#fdf6e3" stroke="#c9a227"/>
+  <text x="456" y="288" font-size="14" font-weight="bold" fill="#222">When the ring is full</text>
+  <text x="456" y="310" font-size="13" fill="#222">Default (overwrite): the writer reuses the oldest page,</text>
+  <text x="456" y="328" font-size="13" fill="#222">so the buffer always holds the most recent window.</text>
+  <text x="456" y="352" font-size="14" font-weight="bold" fill="#222">Reading</text>
+  <text x="456" y="374" font-size="13" fill="#222">trace: snapshot, re-readable.  trace_pipe: blocks, consumes.</text>
+  <text x="20" y="416" font-size="13" fill="#555">Tools merge the per-CPU rings by timestamp when they print.</text>
+</svg>

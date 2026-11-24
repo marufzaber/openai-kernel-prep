@@ -1,0 +1,382 @@
+# Chapter 13: OpenAI question bank: coding
+
+> **Why it matters:** OpenAI's coding rounds aren't LeetCode puzzles. You build one small stateful component and extend it through several gates in the same hour. These ten problems are the ones candidates report again and again ([Hello Interview](https://www.hellointerview.com/blog/openai-coding-questions), [Aced](https://www.aced.io/guides/openai-software-engineer-interview), [Linkjob](https://www.linkjob.ai/interview-questions/openai-coding-interview/)). The reports come mostly from general software loops, so learn the shapes, not the answers.
+
+## At a glance
+
+**How a gated round works, and how to play it:**
+
+- One problem grows through about **four gates**; clearing roughly **two** is reported as the pass bar. The round is mostly typing, so a working gate 1 early beats an elegant design late.
+- Before coding, ask: sizes, time ordering, thread safety, what "invalid input" means. Each answer is a gate you've seen coming.
+- Choose an API that can grow: default arguments or an options struct, so gate 1's calls still compile at gate 4.
+- Write the tests as you go (the empty case, one element, the edge the prompt hints at). Interviewers grade "good test coverage".
+- After each gate, say the complexity and the failure behaviour, unprompted.
+
+**The problems, and the trick to remember for each:**
+
+- **13.1 Time-based KV store:** per key, a sorted map from timestamp to value. `get(k, t)` is `upper_bound(t)`, then step back one.
+- **13.2 Serialize a KV store:** length-prefix every string (`3:abc`). Nothing needs escaping; bounds-check every length, because the input is untrusted.
+- **13.3 Resumable iterator:** the state is exactly what's needed to find the next element, e.g. `(row, column)`. Skip empty rows inside `next()`, so any saved state stays valid.
+- **13.4 Spreadsheet:** a dependency graph. To set a cell, collect the cell and everything downstream of it; if a new reference is in that set, it's a cycle. Otherwise recompute that set in topological order.
+- **13.5 Expiring GPU credits:** a min-heap by expiry. Expire lazily before each call; spend from the soonest-expiring grant.
+- **13.6 `cd` with symlinks:** normalize with a stack, then replace the longest linked prefix again and again. Stop on a repeated path or after 40 links.
+- **13.7 In-memory database:** filter with all conditions, then one `stable_sort` with a comparator that walks the order-by list.
+- **13.8 Multithreaded crawler:** a queue and a visited set under one mutex. Finished = queue empty **and** no worker mid-fetch.
+- **13.9 Count nodes in a tree of machines:** the request goes down, sums come up. Each node counts the replies it's still waiting for.
+- **13.10 Bits and addresses (C):** reverse bits with five mask-and-swap steps; CIDR is `(ip & mask) == (net & mask)` with `/0` special-cased.
+- **Dependency version check:** the eighth problem on the 2026 list of recurring questions; it's in section 16.5.
+
+Solutions 13.1–13.9 are C++17, because these problems are string- and map-heavy. Ask the recruiter which languages the team accepts. The LRU cache, bounded blocking queue and malloc questions are in Chapter 11.
+
+## 13.1 Time-based key-value store
+
+**Prompt and gates.** (1) `set(key, value, timestamp)` and `get(key, timestamp)`, which returns the value that was current at that time; (2) make it thread-safe and compare locking strategies; (3) use real clock time; (4) handle a `get` for a future timestamp.
+
+**Key idea.** Keep, per key, a map from timestamp to value that's sorted by timestamp. The value current at time `t` is the last entry at or before `t`. `upper_bound(t)` finds the first entry strictly after `t`; step back one.
+
+```text
+"k" -> std::map { 10: "v10", 15: "v15", 20: "v20" }
+
+get("k", 17): upper_bound(17) -> 20, step back -> 15  => "v15"
+get("k", 5):  upper_bound(5)  -> 10 == begin()        => nothing at or before 5
+```
+
+*The step back from `begin()` is the edge case: there's no earlier entry, so return nothing.*
+
+**Complexity.** `set` and `get` are O(log n) in the number of versions of that key. If timestamps always increase, a vector with binary search appends in O(1) and is friendlier to the cache.
+
+File: [`code/cpp/time_map.cpp`](../code/cpp/time_map.cpp)
+
+```cpp
+{{code/cpp/time_map.cpp}}
+```
+
+**Follow-ups.**
+
+- **Locking ladder:** one mutex; then a reader-writer lock (shown), so many `get`s run at once; then one lock per hash shard, so writers to different keys don't contend. Say you'd move up a step only when measurements show contention.
+- **Real timestamps:** inject the clock so tests control time. To keep timestamps strictly increasing, store `max(now, last + 1)`.
+- **Future timestamp:** `get(k, 20)` asked at time 10 returns today's latest. If a value is set at 15, the same call later returns it. That falls out of this design as long as results aren't cached.
+
+## 13.2 Serialize a key-value store
+
+**Prompt and gates.** (1) `serialize` and `deserialize` for a string-to-string map whose keys and values may contain *any* bytes, including your delimiter and newlines, without a library such as JSON; (2) reject malformed input; (3) persist it to disk safely; (4) split it into fixed-size files.
+
+**Key idea.** Write each string as `<length>:<bytes>`. The reader takes the length, then copies exactly that many bytes, so it never searches the payload for a delimiter, and nothing needs escaping.
+
+```text
+{"ab": "c", "x:y": ""}   ->   2:ab1:c3:x:y0:
+                              key  val key  val
+```
+
+*The colon inside `x:y` is harmless: the reader already knows it needs 3 bytes.*
+
+**Treat the input as untrusted.** Check that each length is all digits, that it can't overflow while you parse it, and that it fits in the bytes that remain. A truncated or hostile file must raise an error, never read out of bounds. If you've written a live-migration stream, it's the same problem: the destination parses bytes it didn't produce.
+
+**Complexity.** Both directions are O(total bytes).
+
+File: [`code/cpp/kv_serialize.cpp`](../code/cpp/kv_serialize.cpp)
+
+```cpp
+{{code/cpp/kv_serialize.cpp}}
+```
+
+**Follow-ups.**
+
+- **Persisting safely:** write a temporary file, `fsync` it, `rename` it over the old file, then `fsync` the directory. A crash leaves either the old file or the new one, never half of each (section 16.3 and Chapter 17 explain why each step is needed).
+- **Fixed-size shards:** cut the byte stream into files of N bytes and let records span files. A small manifest lists the shards in order.
+- **Versioning:** add a version byte and a checksum if the format will outlive the code that wrote it.
+
+## 13.3 Resumable iterator
+
+**Prompt and gates.** (1) An iterator with `next()`, `get_state()` and `set_state()`, so a caller can checkpoint and later resume; (2) over a list of lists; (3) over a chain of files; (4) asynchronous. The reported advice is to write the tests first.
+
+**Key idea.** The state is the smallest value that lets you find the next element: an index for a list, a `(row, column)` pair for a 2D list. The trap is empty inner lists. Skip them **inside `next()`**, in one loop, and then every state you hand out is valid, including one that points just past the end of a row.
+
+![Figure 13.1: Iterator2D state while walking rows with empty rows in between](../figures/fig-13-1-iterator-state.svg)
+
+*Figure 13.1: the state `(1, 2)` points past the end of row 1. That's fine, because `next()` does the skipping, so restoring it replays exactly the same suffix.*
+
+**Complexity.** `next()` is O(1) amortized: each empty row is skipped once. State is O(1).
+
+File: [`code/cpp/resumable_iterator.cpp`](../code/cpp/resumable_iterator.cpp)
+
+```cpp
+{{code/cpp/resumable_iterator.cpp}}
+```
+
+**Follow-ups.**
+
+- **The test that matters:** from every position, save the state, drain, restore, and check that you get the same suffix. The listing does this.
+- **No `has_next()`:** the reported interface signals exhaustion through the return value (or `StopIteration` in Python).
+- **Multi-file:** the state is (file index, the inner iterator's state). Keep the inner state opaque, so the outer iterator doesn't care what kind of iterator is inside.
+- **Async:** `next()` becomes awaitable and can prefetch the next file. The state must describe only what the caller has *consumed*, not what was prefetched. That's the same rule as resuming a paused live migration: restart from what was acknowledged, not from what was in flight.
+- **Lifetime:** these iterators hold a reference to the container. Built from a temporary, they dangle; say so.
+
+## 13.4 Spreadsheet with formulas
+
+**Prompt and gates.** (1) `set_cell` and `get_cell`, where a cell holds a number or a formula such as `=A1+B2`, computed on read; (2) make reads O(1) by updating dependents on write; (3) reject circular references; (4) more operators or ranges.
+
+**Key idea.** The cells form a **dependency graph**: an edge `A1 → A3` means "A3 reads A1". Keep the edges both ways: what each cell reads (`refs_`) and who reads each cell (`users_`). On `set(cell)`:
+
+1. Collect `cell` and everything downstream of it (everything that reads it, directly or indirectly), in **topological order**: each cell after everything it reads.
+2. If one of the new references is in that set, it already depends on `cell`, so the write would close a cycle. Reject it before changing anything.
+3. Otherwise swap in the new edges and recompute the set in order.
+
+```mermaid
+flowchart LR
+    A1["A1 = 10<br/>changed (1st)"] --> A3["A3 = A1+A2<br/>(2nd)"]
+    A2["A2 = 2<br/>not affected"] --> A3
+    A3 --> A4["A4 = A3+A2<br/>(3rd)"]
+    A2 --> A4
+    A3 --> A5["A5 = A3+A4<br/>(4th)"]
+    A4 --> A5
+    A1 --> B1["B1 = A1+…+A5<br/>(5th)"]
+    A5 --> B1
+    classDef hit fill:#f9d9a8,stroke:#333
+    classDef calm fill:#eeeeee,stroke:#999
+    class A1,A3,A4,A5,B1 hit
+    class A2 calm
+```
+
+*Figure 13.2: changing A1 affects the orange cells. Topological order recomputes A5 only after both A3 and A4, so it never sees a stale input. Setting A1 to `=B1` is a cycle, because B1 is already in A1's downstream set.*
+
+**Why topological order:** a cell that reads two changed cells must be recomputed after both. A plain depth-first walk could compute it early, from a stale input. Reversed post-order of a depth-first search is a topological order.
+
+**Check downstream, not upstream.** The obvious cycle check walks from the new references through everything they read, looking for the cell. It's correct, but it costs the size of the whole upstream graph, even when the write affects one cell, so building a 10,000-cell chain becomes quadratic (about 3 minutes under AddressSanitizer). The downstream set is needed for the recompute anyway, so checking against it is free.
+
+**Complexity.** `get` is O(1). `set` is linear in the number of affected cells and their edges.
+
+File: [`code/cpp/spreadsheet.cpp`](../code/cpp/spreadsheet.cpp)
+
+```cpp
+{{code/cpp/spreadsheet.cpp}}
+```
+
+**Follow-ups.**
+
+- **Gate 1 version:** store only the formulas and evaluate recursively on `get`, with a "visiting" set to catch cycles. It's simpler and the right first answer.
+- **Recursion depth:** `topo_from` recurses once per cell in a chain. Under AddressSanitizer, a chain of about 30,000 cells overflows an 8 MB stack. In production, use an explicit stack or Kahn's algorithm.
+- **Operators, parentheses, ranges:** swap the parser for a small recursive-descent one; `SUM(A1:A9)` expands to a list of references.
+- **Batching:** apply many writes, then recompute the union of their downstream sets once.
+
+## 13.5 GPU credits that expire
+
+**Prompt and gates.** (1) `add(time, amount, expires)` grants credits for a customer, and `cost(time, amount)` deducts them if enough unexpired credit exists, all or nothing; (2) credits expire automatically; (3) events arrive out of order; (4) many customers.
+
+**Key idea.** Keep the grants in a **min-heap ordered by expiry**, plus a running balance. Before any operation, pop the grants that have expired and subtract what was left in them. To spend, take from the grant that expires soonest: credit that's about to vanish is the cheapest to use, so this choice loses the customer the least.
+
+![Figure 13.3: spending from the grant that expires soonest](../figures/fig-13-3-credits-timeline.svg)
+
+*Figure 13.3: grant B expires first, so the heap puts it on top and spends it first. Using A first would waste B's 4 credits at time 40.*
+
+**Edge cases.** A negative `cost` is refused: it would mint credit with no grant behind it, and a later `cost` would pop from an empty heap. A grant with `expires <= now` is ignored.
+
+**Complexity.** Each grant is pushed once when it's added, and popped for good once, when it's spent or it expires. A `cost` call also puts back at most one partly used grant. So each operation is O(log n) amortized.
+
+File: [`code/cpp/credits.cpp`](../code/cpp/credits.cpp)
+
+```cpp
+{{code/cpp/credits.cpp}}
+```
+
+**Follow-ups.**
+
+- **Time order:** this version assumes calls arrive in time order. Ask whether that holds. If events can arrive out of order (a reported twist), keep every event sorted by time and answer a query by replaying up to that time, O(n) per query; add periodic snapshots if queries are frequent.
+- **Which credits are spent first?** Soonest-to-expire favours the customer. Oldest-granted is the other common rule; it changes only the heap's key.
+- **Many customers:** a map from customer to `Credits`, with a lock per customer.
+- **Money:** use integers for money-like values, never floating point.
+
+## 13.6 `cd` with symbolic links
+
+**Prompt and gates.** (1) `cd(current, target)` returns the new absolute path, handling `.`, `..`, absolute targets and repeated slashes, with going above `/` an error; (2) `~` means the home directory; (3) a table of symbolic links, where the longest matching link wins and links chain; (4) a link cycle is an error.
+
+**Key idea.** Three small functions:
+
+1. **Join:** an absolute target replaces the current directory; `~` becomes home; otherwise append the target to the current directory.
+2. **Normalize** with a stack: split on `/`, skip empty parts and `.`, pop on `..` (error if the stack is empty), push anything else.
+3. **Resolve links:** find the longest prefix of the path (whole path first, then each parent) that's in the link table, replace it with the link's target, normalize, and repeat until no link applies.
+
+```mermaid
+flowchart TD
+    S["cd('/foo/bar', 'baz')"] --> J["join: /foo/bar/baz"]
+    J --> N["normalize: /foo/bar/baz"]
+    N --> L1["longest link: /foo/bar → /abc<br/>path = /abc/baz"]
+    L1 --> L2["longest link: /abc → /bcd<br/>path = /bcd/baz"]
+    L2 --> L3["longest link: /bcd/baz → /xyz<br/>path = /xyz"]
+    L3 --> R["no link applies: return /xyz"]
+```
+
+*Figure 13.4: each step replaces the longest linked prefix and keeps the rest of the path. The loop stops when nothing matches, when a path repeats (a cycle), or after 40 links.*
+
+**Two ways it can loop forever.** A cycle (`/a → /b`, `/b → /a`) repeats a path, so a `seen` set catches it. A link that grows the path (`/a → /a/b`) never repeats a path, so the loop also stops after 40 links, as Linux does: it returns `ELOOP` (the "too many symbolic links" error) after 40.
+
+**Complexity.** Each resolution step tries O(depth) prefixes, each a map lookup on a string of length O(L). At most 40 steps.
+
+File: [`code/cpp/cd_symlinks.cpp`](../code/cpp/cd_symlinks.cpp)
+
+```cpp
+{{code/cpp/cd_symlinks.cpp}}
+```
+
+**Follow-ups.**
+
+- **Clarify the semantics.** This follows the reported examples, which apply links to the already-normalized path. A real kernel resolves links one component at a time as it walks the path, so `..` after a symlink means the parent of the link's *target*. Saying this unprompted is a good signal for an OS role.
+- **Relative link targets:** this version treats every target as absolute. A real relative target is resolved from the link's directory.
+- **Faster prefix matching:** a trie keyed by path component finds the longest linked prefix in one walk.
+
+## 13.7 In-memory database
+
+**Prompt and gates.** (1) Create a table from column names and insert rows; (2) `select` with conditions, ANDed together, using `=`, `<` and `>`; (3) order by one column; (4) order by several columns, each ascending or descending. No SQL parsing, and each new gate must not break the earlier calls.
+
+**Key idea.** A row is a map from column to value. `select` keeps the rows that pass every condition, then does one **stable sort** with a comparator that walks the order-by list: compare on the first column, and if equal, move to the next. Stability keeps insertion order among rows that tie on every key.
+
+```text
+order_by = [score desc, age asc]
+  compare(a, b):  a.score != b.score ? a.score > b.score
+                : a.age   != b.age   ? a.age   < b.age
+                : false   (equal: stable_sort keeps insertion order)
+```
+
+**Complexity.** O(n · c) to filter n rows with c conditions, then O(m log m · k) to sort the m matches on k keys.
+
+File: [`code/cpp/memdb.cpp`](../code/cpp/memdb.cpp)
+
+```cpp
+{{code/cpp/memdb.cpp}}
+```
+
+**Follow-ups.**
+
+- **API evolution** is what the interviewer watches: default arguments (or an options struct) let gate 1's calls keep compiling at gate 4.
+- **Indexes:** a hash index per column for equality and a sorted index for ranges.
+- **OR conditions:** a small expression tree.
+- **Types and validation:** string and typed columns (a variant), and validating column names at insert. Here, ordering by a column a row lacks throws, while a condition on it simply doesn't match.
+
+## 13.8 Multithreaded web crawler
+
+**Prompt and gates.** (1) Crawl from a seed URL; (2) with several threads; (3) fetch each URL at most once and survive failed fetches; (4) stop cleanly when there's nothing left, then rate-limit.
+
+**Key idea.** A shared queue and a visited set under one mutex. Mark a URL as seen when it's **queued**, not when it's fetched, so two workers can't queue it twice. The hard part is termination: the crawl is finished only when the queue is empty **and** no worker is still fetching, because a worker in flight may add more URLs.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Waiting
+    Waiting --> Fetching: queue not empty, so pop a URL, busy += 1, unlock
+    Fetching --> Merging: fetch returns or throws, then lock
+    Merging --> Waiting: busy -= 1, queue unseen links, notify_all
+    Waiting --> Done: queue empty AND busy == 0
+    Done --> [*]: notify_all, so the others exit too
+```
+
+*Figure 13.5: one worker's life. Waiting only for "queue not empty" deadlocks at the end; exiting on "queue empty" alone stops while others can still add work.*
+
+**Don't hold the lock during I/O.** The fetch is the slow part; holding the mutex across it would make the crawler single-threaded. It's the same rule as draining a VMM's I/O thread pool before a snapshot: you're done only when the queue is empty *and* nothing is in flight.
+
+**Complexity.** O(V + E) fetches and set operations for V pages and E links; the speed-up comes from overlapping fetches.
+
+File: [`code/cpp/crawler.cpp`](../code/cpp/crawler.cpp)
+
+```cpp
+{{code/cpp/crawler.cpp}}
+```
+
+**Follow-ups.**
+
+- **Rate limiting:** one token bucket per host. Tokens refill at a fixed rate up to a burst size, and each fetch spends one or waits.
+- **Backpressure:** bound the queue.
+- **Correct dedupe:** normalize URLs before the visited check; stay on one domain if asked.
+- **Failures:** retry with backoff; persist the visited set so a crash can resume.
+
+## 13.9 Count the nodes in a tree of machines
+
+**Prompt and gates.** (1) Each node is a machine that can only message its parent and children through an asynchronous `send`; implement `receive` so the root learns how many machines exist; (2) messages arrive in any order; (3) messages can be lost or nodes can die; (4) several counts at once.
+
+**Key idea.** A "count" request travels down the tree; answers are summed on the way up. When a node gets the request, it remembers how many children haven't replied yet (`pending`) and starts its sum at 1 (itself). Each reply adds to the sum and decrements `pending`; at zero, the node replies to its parent. A leaf replies at once.
+
+```mermaid
+sequenceDiagram
+    participant R as Root
+    participant A as Node A
+    participant L as Leaf L
+    participant B as Leaf B
+    R->>A: count
+    R->>B: count
+    B-->>R: result 1
+    A->>L: count
+    L-->>A: result 1
+    A-->>R: result 2 (A + L)
+    Note over R: pending hits 0: total = 1 + 1 + 2 = 4
+```
+
+*Figure 13.6: replies can arrive in any order. Each node acts only on how many replies are still pending, never on their sequence.*
+
+**Complexity.** Two messages per edge: 2(n − 1) messages and O(depth) rounds.
+
+File: [`code/cpp/node_count.cpp`](../code/cpp/node_count.cpp)
+
+```cpp
+{{code/cpp/node_count.cpp}}
+```
+
+**Follow-ups.**
+
+- **The real question is failure.** A lost message or dead child leaves `pending` above zero forever. Add a request ID, a timeout per child, and retries. Make replies idempotent by remembering which children have answered for that request ID, so a duplicate isn't counted twice.
+- **Partial answers:** if a child never answers, report a partial count flagged as incomplete, which is better than hanging.
+- **Concurrent counts:** key the state (`pending`, `sum`) by request ID instead of storing it in single fields.
+
+## 13.10 Bit and address utilities (C)
+
+**Prompt and gates.** Three short questions reported for OpenAI embedded roles: (1) reverse the bits of a 32-bit integer; (2) test whether an IPv4 address falls inside a CIDR range; (3) debounce a button.
+
+**Key ideas.**
+
+- **Reverse bits:** swap ever-larger groups: neighbouring bits, then pairs, nibbles, bytes and halves. Five mask-and-shift steps, no loop.
+- **CIDR:** a range such as `192.168.0.0/16` means "the first 16 bits match". Build a mask with that many leading ones and compare the masked values.
+- **Debounce:** a mechanical switch bounces for a few milliseconds. Sample it on a timer and accept a new level only after N consecutive samples agree.
+
+```text
+ip       192.168.1.77  = 11000000 10101000 00000001 01001101
+net      192.168.0.0   = 11000000 10101000 00000000 00000000
+mask /16               = 11111111 11111111 00000000 00000000
+(ip & mask) == (net & mask)   ->  inside
+```
+
+*The `/0` mask is all zeros and matches everything. Build it as a special case, because shifting a 32-bit value by 32 is undefined behaviour in C.*
+
+**Leading zeros.** `inet_pton()` (the standard text-to-address parser) rejects `010.0.0.1`, but the older `inet_aton()` reads it as octal: 8.0.0.1. If an allow-list check and the code that connects parse the same string differently, the check can be bypassed. This parser refuses leading zeros for that reason.
+
+**Complexity.** All three are O(1).
+
+File: [`code/c/bit_utils.c`](../code/c/bit_utils.c)
+
+```c
+{{code/c/bit_utils.c}}
+```
+
+**Follow-ups.**
+
+- **Reverse bits, three ways:** the loop (32 iterations), the swap (5 steps), and a 256-entry byte lookup table (speed for memory). On Arm a single instruction does it (`RBIT`).
+- **Debounce in an interrupt:** don't debounce inside the edge interrupt itself. Let the interrupt start the sampling timer, and do the counting there.
+
+## Self-test
+
+1. In the time-based store, how does `get(k, t)` find the right value, and what's the edge case?
+   <details><summary>Answer</summary><code>upper_bound(t)</code> gives the first entry after <code>t</code>; step back one. If that iterator is <code>begin()</code>, nothing was set at or before <code>t</code>.</details>
+2. Why does length-prefixing need no escaping?
+   <details><summary>Answer</summary>The reader knows how many bytes to take before it reads them, so it never scans the payload for a delimiter.</details>
+3. Why skip empty rows inside `next()` rather than right after returning an element?
+   <details><summary>Answer</summary>Then every state is valid, including one past the end of a row, and restoring it replays exactly the same suffix.</details>
+4. How do you detect a spreadsheet cycle in time linear in the affected cells?
+   <details><summary>Answer</summary>Compute the cell's downstream set (needed for the recompute anyway). If any new reference is in it, the new reference already depends on the cell: a cycle.</details>
+5. Why recompute in topological order rather than plain DFS order?
+   <details><summary>Answer</summary>A cell that reads two changed cells must be computed after both; otherwise it uses a stale input.</details>
+6. Why spend the soonest-expiring credits first, and what's the cost per operation?
+   <details><summary>Answer</summary>They're about to vanish, so spending them loses the customer the least. O(log n) amortized with a min-heap on expiry.</details>
+7. Give a link table that makes a naive "seen set" symlink resolver loop forever.
+   <details><summary>Answer</summary><code>/a → /a/b</code>. The path grows each time and never repeats, so you also need a hop limit (Linux: 40, then <code>ELOOP</code>).</details>
+8. What's the crawler's termination condition, and what goes wrong with simpler ones?
+   <details><summary>Answer</summary>Queue empty AND no worker fetching. Waiting only for "not empty" deadlocks at the end; exiting on "empty" stops while an in-flight fetch could still add URLs.</details>
+9. In the node count, what breaks if a message is lost, and how do you fix it?
+   <details><summary>Answer</summary><code>pending</code> never reaches zero, so the root hangs. Add request IDs, per-child timeouts and retries, and dedupe replies per request ID.</details>
+10. Why is `/0` special in the CIDR check?
+    <details><summary>Answer</summary>The mask would be <code>~0u &lt;&lt; 32</code>, and shifting a 32-bit value by 32 is undefined behaviour in C. Use a mask of 0, which matches everything.</details>

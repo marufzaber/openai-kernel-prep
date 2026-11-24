@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="440" viewBox="0 0 960 440" font-family="Helvetica, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="20" y="30" font-size="18" font-weight="bold" fill="#222">Three clocks across a 60-second suspend</text>
+<rect x="445.7142857142857" y="50" width="248.5714285714285" height="330" fill="#eef1f6"/>
+<text x="570.0" y="68" font-size="14" text-anchor="middle" fill="#445" font-weight="bold">device suspended (CPU off)</text>
+<text x="362.8571428571429" y="68" font-size="14" text-anchor="middle" fill="#445">awake</text>
+<text x="777.1428571428571" y="68" font-size="14" text-anchor="middle" fill="#445">awake</text>
+<text x="20" y="123" font-size="15" font-weight="bold" fill="#1f5fa8" font-family="monospace">CLOCK_BOOTTIME</text>
+<text x="20" y="143" font-size="13" fill="#444">keeps counting in suspend</text>
+<line x1="280" y1="155" x2="860" y2="155" stroke="#bbb"/>
+<path d="M280.0,155.0 L860.0,95.0" fill="none" stroke="#1f5fa8" stroke-width="3"/>
+<circle cx="280.0" cy="155.0" r="3.5" fill="#1f5fa8"/>
+<text x="284.0" y="173.0" font-size="13" text-anchor="start" fill="#222">0 s</text>
+<circle cx="445.7" cy="137.9" r="3.5" fill="#1f5fa8"/>
+<text x="445.7" y="129.9" font-size="13" text-anchor="middle" fill="#222">40</text>
+<circle cx="694.3" cy="112.1" r="3.5" fill="#1f5fa8"/>
+<text x="702.3" y="104.1" font-size="13" text-anchor="start" fill="#222">100</text>
+<circle cx="860.0" cy="95.0" r="3.5" fill="#1f5fa8"/>
+<text x="868.0" y="100.0" font-size="13" text-anchor="start" fill="#222">140 s</text>
+<text x="20" y="218" font-size="15" font-weight="bold" fill="#2e7d32" font-family="monospace">CLOCK_MONOTONIC</text>
+<text x="20" y="238" font-size="13" fill="#444">frozen while suspended</text>
+<line x1="280" y1="250" x2="860" y2="250" stroke="#bbb"/>
+<path d="M280.0,250.0 L445.7,232.9 L694.3,232.9 L860.0,215.7" fill="none" stroke="#2e7d32" stroke-width="3"/>
+<circle cx="280.0" cy="250.0" r="3.5" fill="#2e7d32"/>
+<text x="284.0" y="268.0" font-size="13" text-anchor="start" fill="#222">0 s</text>
+<circle cx="445.7" cy="232.9" r="3.5" fill="#2e7d32"/>
+<text x="445.7" y="224.9" font-size="13" text-anchor="middle" fill="#222">40</text>
+<circle cx="694.3" cy="232.9" r="3.5" fill="#2e7d32"/>
+<text x="702.3" y="224.9" font-size="13" text-anchor="start" fill="#222">40</text>
+<circle cx="860.0" cy="215.7" r="3.5" fill="#2e7d32"/>
+<text x="868.0" y="220.7" font-size="13" text-anchor="start" fill="#222">80 s</text>
+<text x="20" y="313" font-size="15" font-weight="bold" fill="#c26a00" font-family="monospace">CLOCK_REALTIME</text>
+<text x="20" y="333" font-size="13" fill="#444">wall time; can be stepped back</text>
+<line x1="280" y1="345" x2="860" y2="345" stroke="#bbb"/>
+<path d="M280.0,345.0 L768.9,294.4 L768.9,300.4 L860.0,291.0" fill="none" stroke="#c26a00" stroke-width="3"/>
+<circle cx="280.0" cy="345.0" r="3.5" fill="#c26a00"/>
+<text x="284.0" y="363.0" font-size="13" text-anchor="start" fill="#222">12:00:00</text>
+<circle cx="445.7" cy="327.9" r="3.5" fill="#c26a00"/>
+<text x="445.7" y="319.9" font-size="13" text-anchor="middle" fill="#222">12:00:40</text>
+<circle cx="694.3" cy="302.1" r="3.5" fill="#c26a00"/>
+<text x="702.3" y="294.1" font-size="13" text-anchor="start" fill="#222">12:01:40</text>
+<circle cx="860.0" cy="291.0" r="3.5" fill="#c26a00"/>
+<text x="868.0" y="296.0" font-size="13" text-anchor="start" fill="#222">12:02:06</text>
+<text x="768.9" y="322.4" font-size="13" text-anchor="middle" fill="#c26a00">NTP steps it back</text>
+<line x1="694.2857142857142" y1="50" x2="694.2857142857142" y2="380" stroke="#7b3fa0" stroke-width="2" stroke-dasharray="5 4"/>
+<text x="688.2857142857142" y="398" font-size="13" text-anchor="end" fill="#7b3fa0">a CLOCK_BOOTTIME_ALARM timer fires and wakes the device</text>
+<line x1="280" y1="410" x2="860" y2="410" stroke="#555"/>
+<line x1="280.0" y1="405" x2="280.0" y2="415" stroke="#555"/>
+<text x="280.0" y="430" font-size="13" text-anchor="middle" fill="#333">0 s</text>
+<line x1="445.7142857142857" y1="405" x2="445.7142857142857" y2="415" stroke="#555"/>
+<text x="445.7142857142857" y="430" font-size="13" text-anchor="middle" fill="#333">40 s</text>
+<line x1="694.2857142857142" y1="405" x2="694.2857142857142" y2="415" stroke="#555"/>
+<text x="694.2857142857142" y="430" font-size="13" text-anchor="middle" fill="#333">100 s</text>
+<line x1="860.0" y1="405" x2="860.0" y2="415" stroke="#555"/>
+<text x="860.0" y="430" font-size="13" text-anchor="middle" fill="#333">140 s</text>
+<text x="20" y="430" font-size="13" fill="#333">real elapsed time →</text>
+</svg>

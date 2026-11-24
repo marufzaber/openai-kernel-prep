@@ -1,65 +1,95 @@
-# Chapter 15: OpenAI question bank: system design and behavioral
+# Chapter 15: Behavioral, project deep dive, and a cloud-design fallback
 
-OpenAI's general software loops ask cloud-scale design questions and then push on scale. If the Consumer Devices loop uses device prompts instead, Chapter 12 is your preparation. If it uses the general loop, this chapter is. Ask the recruiter which one applies.
+> **Why it matters:** Every loop has a behavioral round and a 45-minute past-project presentation; the project round is the one you're most likely to win. Cloud-scale design matters only if this team uses OpenAI's general loop: ask the recruiter. If the design round is device-focused, Chapter 12 is your preparation, not 15.1.
 
-## 15.1 Reported prompts
+## At a glance
 
-| Prompt | Reported follow-ups | Source |
-| --- | --- | --- |
-| Design Slack or another high-scale chat app | 100x and 1000x users, presence, global users | [Aced](https://www.aced.io/guides/openai-software-engineer-interview), [Exponent](https://www.tryexponent.com/blog/openai-system-design-interview) |
-| Design a ChatGPT-like chat application | Streaming, scale | Aced |
-| Design the OpenAI Playground | UI wireframes, API layer, schema for threads and messages | Aced, Exponent |
-| Design a job scheduler | Distributed execution, fault tolerance | Aced, Exponent |
-| Design a payment-processing system | Retries, idempotency, failure recovery | Aced |
-| Design a streaming platform | Rapid growth, varying frame rates, global distribution | Aced, Exponent |
-| Design a GPU scheduling system using credits | Related to the credit-calculator coding question | [IGotAnOffer](https://igotanoffer.com/en/advice/openai-interview-questions) |
+- **The 60-second pitch** names your boundary: "userspace core of GCP's KVM-based VMM, live migration including Local SSD, dirty tracking, downtime, VM lifecycle at fleet scale → I want that depth on a device where the OS is the product."
+- **The project deck** is 8 slides around Local SSD live migration: problem, constraints, architecture, your decisions, numbers, hardest bug, what you'd change, how it maps to a device OS.
+- **Interviewers push one layer below your slides.** For migration that means KVM's dirty tracking, precopy convergence and the ioctl boundary (Chapter 4). Know it from the kernel side, not only the VMM side.
+- **Separate "I" from "we"** in every answer. They probe exactly what you did versus the team.
+- **Six STAR stories, two minutes each, a number in every one**: hardest cross-boundary bug, disagreement won with data, regression caught, a time you were wrong, leading without authority, a hard deadline and what you cut.
+- **"You're a VMM person; can you do device kernel work?"** Overlap (kernel/user boundary, memory, latency) + evidence you're learning (this prep, code you wrote).
+- **Why OpenAI / AI risk:** one specific, sincere view. For devices: an assistant with a microphone and personal data needs strong isolation, on-device privacy defaults and verifiable updates.
+- **Cloud-design fallback:** clarify → numbers → API → data model → core flow → failures → "now 100x". Idempotency keys, per-partition sequence numbers, leases with fencing tokens.
+- **"Now 100x":** quantify, name what breaks first, change one component and state its cost, recheck failure modes.
 
-What interviewers are reported to grade: finding the bottleneck as scale grows, production correctness (idempotency, retries, recovery), depth on any technology you name, and designing the whole stack from UI sketch to storage schema. They won't tell you where to focus, so confirm scope early.
+## 15.1 If you get a cloud-style design prompt
 
-## 15.2 Outline: chat system
+Reported prompts for OpenAI's general loop: Slack-style or ChatGPT-style chat, the OpenAI Playground, a job scheduler, payment processing, a streaming platform, and a GPU scheduler using credits ([Aced](https://www.aced.io/guides/openai-software-engineer-interview), [Exponent](https://www.tryexponent.com/blog/openai-system-design-interview), [IGotAnOffer](https://igotanoffer.com/en/advice/openai-interview-questions)). Graders reportedly look for the bottleneck as scale grows, production correctness (idempotency, retries, recovery), depth on anything you name, and the whole stack from UI sketch to schema. They won't tell you where to focus, so confirm scope early.
 
-- **Requirements:** direct and channel messages, real-time delivery, history, presence, several devices per user. State an example scale, such as 10 million daily users and 100,000 messages a second at peak.
-- **API:** a WebSocket per device for pushes. A request API for sending and for paging history. Each send carries a client-generated ID so a retry can't create a duplicate.
-- **Storage:** messages partitioned by channel and ordered by a per-channel sequence number. Separate tables for membership and for each user's read position.
-- **Send path:** gateway, then a message service that assigns the sequence number and persists the message, then a publish to a log partitioned by channel. Gateways that hold connections for the channel's online members push it out.
-- **Ordering:** one writer per channel partition assigns sequence numbers. Clients order by sequence and drop duplicates by message ID.
-- **Offline devices:** on reconnect, a device asks for everything after its last sequence number. A push notification covers the gap.
-- **Presence:** heartbeats with a time-to-live in an in-memory store. Deliver presence only to users who are looking at it.
-- **At 100x:** very large channels can't be fanned out on write, so push only to connected members and let the rest fetch. Shard gateways by region. Give each workspace a home region and replicate asynchronously.
-- **Failures:** a gateway crash means clients reconnect and resync by sequence number. When the log lags, degrade typing indicators and presence before messages.
-- **ChatGPT variant:** add token streaming from the model over a server-sent stream, cancellation, per-user rate limits, and a queue with backpressure in front of the model servers.
+**The answer frame** (about 60 minutes):
 
-## 15.3 Outline: job scheduler
+```mermaid
+flowchart LR
+    A["1. Clarify scope<br/>~5 min"] --> B["2. Numbers:<br/>users, QPS, storage<br/>~3 min"]
+    B --> C["3. API<br/>~5 min"]
+    C --> D["4. Data model,<br/>partition key<br/>~5 min"]
+    D --> E["5. Core flow<br/>end to end<br/>~15 min"]
+    E --> F["6. Failures:<br/>retries, crashes<br/>~10 min"]
+    F --> G["7. Now 100x<br/>~10 min"]
+```
 
-- **Requirements:** one-off and recurring jobs, at-least-once execution, retries with backoff, priorities, visibility into state.
-- **Storage:** a strongly consistent jobs table: ID, schedule, payload, state, next run time, attempt count, lease owner, lease expiry. Index it by state and next run time.
-- **Components:** an API; schedulers that find due jobs and enqueue them; a queue; workers that take a job under a **lease**, extend the lease with heartbeats, and acknowledge on completion.
-- **Correctness:** exactly-once execution can't be guaranteed across failures. Deliver at least once and require jobs to be idempotent, keyed by a run ID. Give each lease a fencing token so a worker whose lease expired can't commit a stale result.
-- **Failures:** a dead worker's lease expires and the job is retried. Schedulers own shards of the job space through leases too, so another takes over. Jobs that keep failing go to a dead-letter queue after a maximum number of attempts.
-- **At 100x:** shard by job ID, add jitter so jobs don't all fire on the hour, and separate queues per tenant so one customer can't starve the others.
+*Figure 15.1: a fixed order keeps you from spending 30 minutes on boxes and none on failures, which is where the grading is.*
 
-## 15.4 Outline: credits, payments and GPU scheduling
+**Worked briefly: "Design a chat app like Slack."**
 
-- **Ledger:** an append-only table of entries (grant, hold, capture, release, expire). The balance is the sum. Never update a balance in place.
-- **Idempotency:** every request carries a unique key with a uniqueness constraint in the ledger, so a retried request has no second effect.
-- **Two phases:** place a hold when a job starts, capture the real usage when it ends, and release the remainder. A reconciliation job expires holds whose owner disappeared.
-- **Consistency:** serialize writes per account. Balance checks on the write path read the authoritative store, not a cache.
-- **Scheduling:** a queue per organization. Admission places the credit hold. Fair sharing between organizations, priorities, and preemption with job checkpoints. Pack jobs onto GPUs to limit fragmentation.
-- **Failure recovery:** a crash between hold and capture is repaired by reconciliation. A crash after capture but before the reply is safe, because the retry carries the same idempotency key.
-- The coding question in section 13.5 is the in-memory core of this ledger.
+- **Scope and numbers:** channels and DMs, real-time delivery, history, several devices per user. Say 10M daily users, 100K messages/s at peak.
+- **API:** a WebSocket per device for pushes; a request API to send and to page history. Each send carries a **client-generated ID**, so a retry can't create a duplicate.
+- **Data:** messages partitioned by channel, ordered by a per-channel **sequence number** assigned by one writer per partition. Separate tables for membership and each user's read position.
+- **Flow:** gateway → message service (assign sequence, persist) → publish to a log partitioned by channel → gateways holding connections for online members push it.
+- **Failures:** a device reconnects and asks for everything after its last sequence number; push notifications cover offline devices. When the log lags, degrade presence and typing indicators before messages.
+- **At 100x:** huge channels can't fan out on write, so push only to connected members and let the rest fetch. Shard gateways by region; give each workspace a home region.
 
-## 15.5 Handling the "now 100x" follow-up
+The same toolkit covers the other prompts: a job scheduler is a jobs table + **leases** with heartbeats + **fencing tokens** so an expired worker can't commit, delivering at least once with idempotent jobs; a credits or payments system is an **append-only ledger** with idempotency keys and hold → capture → release (the coding question in section 13.5 is its in-memory core).
 
-Answer in this order every time:
+**"Now 100x" in four steps:**
 
 1. **Quantify** the new load: requests per second, storage per day, concurrent connections.
-2. **Name what breaks first**, which is usually a single writer, a hot key, or the number of connections per machine.
-3. **Change one component** to fix it: partition, replicate, cache, or queue. Say what the change costs.
-4. **Recheck the failure modes**, since partitioning adds new ones such as rebalancing and cross-partition operations.
+2. **Name what breaks first**: usually a single writer, a hot key, or connections per machine.
+3. **Change one component** (partition, replicate, cache, queue) and say what it costs.
+4. **Recheck failure modes**: partitioning adds rebalancing and cross-partition operations.
 
-## 15.6 Behavioral and project questions
+## 15.2 The 60-second pitch
 
-Reported questions ([Aced](https://www.aced.io/guides/openai-software-engineer-interview)):
+Use it on the recruiter call and to open the behavioral round:
+
+> "I build the userspace core of GCP's KVM-based VMM. I own live migration, including Local SSD instances, and the work is all about the kernel/userspace boundary: dirty-page tracking, migration downtime, and VM lifecycle across a huge fleet. I want to move that depth onto a device where the OS is the product."
+
+- **Role:** the Linux Kernel role fits best because virtualization is a listed subsystem; you're open to the OS Engineer role.
+- **Why OpenAI devices:** building a new OS end to end is rare. Bring one concrete reason that's your own.
+
+## 15.3 The project deep dive
+
+The 45-minute past-project presentation. Build it once, as 8–10 slides, around the Local SSD live-migration work, and present it in about 30 minutes, so the rest is questions. Interviewers probe the impact, the trade-offs, and exactly what you did versus the team.
+
+**Deck outline:**
+
+1. **The problem:** why migrating VMs with Local SSD is hard (state lives on the host).
+2. **Constraints:** downtime budget, fleet scale, guest transparency.
+3. **Architecture:** VMM components, the kernel interfaces used, and the data path.
+4. **Your two or three key decisions** and the alternatives you rejected.
+5. **Numbers:** before and after on downtime, success rate and fleet coverage (public-safe figures only).
+6. **The hardest bug**, debugged across the kernel/userspace boundary.
+7. **What you'd do differently.**
+8. **How it maps to a device OS:** lifecycle, state and latency.
+
+**Reported probes** ([Aced](https://www.aced.io/guides/openai-software-engineer-interview)): did you own it end to end, how long did it take, what were the hard technical problems, who did you work with, what would you do differently.
+
+**Expect a drill one layer below your slides.** A kernel interviewer will ask what happens underneath your ioctls. Have a crisp answer to each:
+
+- How does KVM know a page is dirty, and what does collecting the dirty set cost: bitmap vs. dirty ring? (section 4.5)
+- Why might precopy not converge, and what do you do then: throttle vCPUs, or switch to post-copy with `userfaultfd`?
+- What makes up the final downtime: last dirty pages ÷ bandwidth, device and vCPU state, switchover?
+- How were guest writes to the Local SSD tracked and copied while the guest kept running?
+- What happens if migration fails halfway? Who owns the VM, and how do you roll back?
+- What would change on a device: no second host, but the same lifecycle problem in suspend/resume and updates (Chapter 12.1)?
+
+Prepare more detail and more trade-offs than the slides show, because interviewers push past the prepared material.
+
+## 15.4 Behavioral rounds
+
+**Reported questions** ([Aced](https://www.aced.io/guides/openai-software-engineer-interview)):
 
 - What draws you to OpenAI's mission, and why OpenAI and not another AI lab?
 - How could AI go wrong, and what part do engineers play in preventing it?
@@ -67,6 +97,36 @@ Reported questions ([Aced](https://www.aced.io/guides/openai-software-engineer-i
 - Tell me about a time you disagreed with your manager.
 - Tell me about working with a non-engineering function, such as legal.
 
-For the project deep dive, reported probes are: did you own it end to end, how long did it take, what were the hard technical problems, who did you work with, and what would you do differently. Prepare more detail and more trade-offs than your slides show, because interviewers push past the prepared material.
+**STAR** is the shape of each story: **S**ituation (one sentence), **T**ask (what you owned), **A**ction (what *you* did, most of the time), **R**esult (a number, plus what you learned).
 
-For the AI question, have a specific, sincere view. For this team a natural one is about devices: an assistant with a microphone and access to personal data needs strong isolation, on-device privacy defaults and verifiable updates, which is the work in Chapters 8 and 12.
+**Stories to prepare (2 minutes each, a number in every one):**
+
+- [ ] **The hardest cross-boundary bug:** symptom, the dead end, the tooling, the root cause. (Also answers Chapter 14, Q26.)
+- [ ] **A disagreement with another team** where you pushed back with data.
+- [ ] **A regression you caught or prevented**, and how you made sure it stayed fixed.
+- [ ] **A time you were wrong** and changed course.
+- [ ] **Leading without authority:** driving a change across teams.
+- [ ] **Delivering under a hard deadline:** what you cut, and why.
+
+One story can answer several questions: the disagreement story usually also covers "conflict with a coworker" and "disagreed with your manager".
+
+**Questions to have one honest answer for:**
+
+- **Why OpenAI, why devices, why now?** Read OpenAI's Charter and one recent safety post. One honest sentence on AI safety; for this team, a natural one is about devices: an assistant with a microphone and access to personal data needs strong isolation, on-device privacy defaults and verifiable updates (Chapters 8 and 12).
+- **Why leave Google?** Toward something (building a device OS end to end), never away from something.
+- **"You're a VMM person; can you do device kernel work?"** The overlap is real: the kernel/userspace boundary (you've lived on the KVM ioctl side), memory (dirty tracking, page faults, guest RAM), and latency (migration downtime). Then the evidence that you're closing the gap: what you've studied and built for drivers, power and Arm.
+
+## Self-test
+
+1. Say the 60-second pitch out loud. Did it name the boundary and end on why a device?
+   <details><summary>Check</summary>VMM userspace core → live migration incl. Local SSD → kernel/userspace boundary: dirty tracking, downtime, lifecycle at fleet scale → "a device where the OS is the product."</details>
+2. Name the 8 slides of the deck in order.
+   <details><summary>Answer</summary>Problem, constraints, architecture, key decisions, numbers, hardest bug, what you'd do differently, mapping to a device OS.</details>
+3. An interviewer asks how KVM tracks dirty pages for your migration. What's your two-sentence answer?
+   <details><summary>Answer</summary>KVM write-protects guest memory in the second-stage page tables and records the first write to each page. User space collects the set as a per-slot bitmap (cost grows with guest size) or a per-vCPU dirty ring (cost grows with pages dirtied, and a full ring throttles the vCPU doing the dirtying).</details>
+4. Which story answers "a time you disagreed with your manager", and what's its number?
+   <details><summary>Check</summary>Usually the disagreement-with-data story. If you can't say its number, the story isn't ready.</details>
+5. What are the four steps of "now 100x"?
+   <details><summary>Answer</summary>Quantify the new load, name what breaks first, change one component and state its cost, recheck failure modes.</details>
+6. In a chat design, how do you stop a retried send from creating a duplicate?
+   <details><summary>Answer</summary>A client-generated message ID used as an idempotency key; the server drops a second message with the same ID.</details>
