@@ -16,7 +16,7 @@
 - **On a phone, three decisions are coupled:** which core type (big or little), what frequency, and which thread. The scheduler's estimate of each thread's CPU demand drives all three.
 - **Hints from user space** (foreground app, UI thread) beat heuristics. iOS has QoS classes; Linux has utilization clamps and cgroups.
 
-**In Linux:** the fair class is **EEVDF** (since 6.6); real-time is `SCHED_FIFO`/`SCHED_RR`; priority inheritance is `rt_mutex` and PI futexes; demand tracking is **PELT**, frequency is set by **schedutil**, core choice by **EAS**; hints are **uclamp** and cgroup `cpu.weight`/`cpu.max`.
+**In Linux:** the fair class is **EEVDF** (since 6.6); real-time is `SCHED_FIFO`/`SCHED_RR`; priority inheritance is `rt_mutex` and PI futexes; demand tracking is **PELT**, frequency is set by **schedutil**, core choice by **EAS**; hints are **uclamp** and cgroup `cpu.weight`/`cpu.max`; **sched_ext** (6.12) lets a BPF program be the policy.
 
 ```mermaid
 flowchart LR
@@ -69,7 +69,7 @@ The scheduler runs on four occasions:
 - Both Running and Runnable are `TASK_RUNNING`; sleeping is `TASK_INTERRUPTIBLE` (signals wake it) or `TASK_UNINTERRUPTIBLE` (the "D" state in `ps`).
 - `schedule()` (the core function that picks the next task and context-switches to it).
 - `TIF_NEED_RESCHED` (the per-task "please reschedule me" flag). `preempt_enable()` re-enables preemption after a section where it was disabled and calls `schedule()` if the flag is set.
-- The tick is `CONFIG_HZ` = 100 to 1000 per second; Android commonly uses 250, i.e. 4 ms.
+- The tick is `CONFIG_HZ` = 100 to 1000 per second. Android's GKI arm64 config keeps the default 250 Hz (4 ms) and is fully preemptible (`CONFIG_PREEMPT=y`).
 
 How soon a preemption point arrives in kernel code depends on the build's **preemption model**:
 
@@ -130,14 +130,12 @@ flowchart LR
 
 | Class | Policies | Picks by | Used for |
 | --- | --- | --- | --- |
-| Stop | none | Always first | Internal: CPU hotplug, forcing a task off a CPU |
 | Deadline | `SCHED_DEADLINE` | Earliest deadline first, with declared runtime/deadline/period | Periodic work with guaranteed CPU (rare on devices) |
 | Real-time | `SCHED_FIFO`, `SCHED_RR` | Fixed priority 1–99; FIFO runs until it blocks, RR round-robins equal priorities | Audio, input, display threads |
 | Fair | `SCHED_NORMAL`, `SCHED_BATCH`, `SCHED_IDLE` | EEVDF, weighted by nice | Everything else |
-| Ext | `SCHED_EXT` | A BPF program (6.12) | Custom policies loaded at run time |
-| Idle | none | Only when nothing else | Puts the CPU into an idle state |
+| Ext | `SCHED_EXT` | A BPF program (6.12) | Custom policies loaded at run time; if the program misbehaves or stalls tasks, the kernel unloads it and falls back to fair |
 
-**Starvation guard.** A runaway real-time thread can't lock the machine: fair tasks keep a small share, by default 50 ms of every second. Older kernels enforce this with **RT throttling** (`sched_rt_runtime_us` = 950 000 of a 1 s period); newer ones with a deadline-class **fair server** that reserves that time for fair tasks ([docs](https://docs.kernel.org/scheduler/sched-rt-group.html)).
+**Starvation guard.** A runaway real-time thread can't lock the machine: fair tasks keep a small share, by default 50 ms of every second. Older kernels enforce this with **RT throttling** (`sched_rt_runtime_us` = 950 000 of a 1 s period); since 6.12, a deadline-class **fair server** reserves that time for fair tasks, boosting them instead of throttling the RT tasks ([docs](https://docs.kernel.org/scheduler/sched-rt-group.html)).
 
 ## 6.4 Fair scheduling
 
@@ -159,16 +157,16 @@ EEVDF ("earliest eligible virtual deadline first") replaced the older CFS in 6.6
 
 1. **Lag** = the CPU a task was owed minus what it got, proportional to V − vruntime. Positive lag: it's owed time.
 2. **Eligible** = lag ≥ 0 (vruntime ≤ V). A task that has run ahead of its share must wait.
-3. **Virtual deadline** = vruntime + slice / weight. A task's **slice** is how long it wants to run per turn (default roughly 0.75–3 ms, scaled with CPU count).
+3. **Virtual deadline** = vruntime + slice / weight. A task's **slice** is how long it wants to run per turn: by default `base_slice` = 0.75 ms × (1 + log₂ CPUs, counting at most 8), so 0.75–3 ms.
 4. **Pick:** among eligible tasks, the earliest virtual deadline.
 
 ![Figure 6.4: EEVDF timeline with a 3 ms-slice task and a 1 ms-slice task](../figures/fig-6-1-eevdf-timeline.svg)
 
 *Figure 6.4. Equal weight means equal CPU (6 ms each per 12 ms). The short slice buys B an early deadline, so it never waits long; it doesn't buy B more CPU.*
 
-**Why this design.** A latency-sensitive task asks for a shorter slice with `sched_setattr()` (the syscall for setting any scheduling policy and its parameters; for fair tasks the `sched_runtime` field is the requested slice). CFS had only weight, plus wakeup heuristics that tried to guess which tasks were interactive.
+**Why this design.** Since 6.12 (which completed the EEVDF conversion), a latency-sensitive task asks for a shorter slice with `sched_setattr()` (the syscall for setting any scheduling policy and its parameters; for fair tasks the `sched_runtime` field is the requested slice). CFS had only weight, plus wakeup heuristics that tried to guess which tasks were interactive.
 
-**Sleeping doesn't erase debt.** A task that goes to sleep with negative lag (it ran ahead) stays on the runqueue, marked for deferred dequeue, until its lag decays back to zero. So it can't nap briefly to wipe its debt and jump the queue.
+**Sleeping doesn't erase debt.** A task that goes to sleep with negative lag (it ran ahead) stays on the runqueue, marked for deferred dequeue, until its lag decays back to zero (also 6.12). So it can't nap briefly to wipe its debt and jump the queue.
 
 **Interview angle:** "How does a task get lower latency without getting more CPU?" A shorter slice gives an earlier deadline, so it's picked sooner; but it runs for less time per pick, so its total share is unchanged.
 
@@ -250,7 +248,7 @@ Or avoid the shared lock: a lock-free queue between the high- and low-priority t
 - `struct rt_mutex` (the kernel mutex that implements priority inheritance, including chains).
 - User space gets it through **PI futexes**: `pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT)`. POSIX also offers a priority ceiling (`PTHREAD_PRIO_PROTECT`), which glibc implements in user space, not with PI futexes.
 - Under PREEMPT_RT, most kernel spinlocks become rt_mutex-based sleeping locks, so PI covers the kernel too.
-- Nice to know: **proxy execution** (driven largely by Android) generalises this to ordinary mutexes and fair tasks: the blocked task's scheduling context is used to run the lock holder.
+- Nice to know: **proxy execution** (driven largely by Google for Android) generalises this to ordinary mutexes and fair tasks: the blocked waiter lends its scheduling context to the lock holder, which runs in its place. A first, same-runqueue-only step landed in 2025 behind `CONFIG_SCHED_PROXY_EXEC`; migrating donors across CPUs is still being worked on ([LWN](https://lwn.net/Articles/1030842/)).
 
 **Interview angle:** "Your audio thread glitches only when a background download runs. Why?" Check for a lock shared with a normal-priority thread: classic inversion. Fix with a PI mutex, or remove the shared lock (lock-free queue).
 
@@ -326,19 +324,11 @@ cgroup v2 CPU files ([docs](https://docs.kernel.org/admin-guide/cgroup-v2.html))
 - `cpu.max` ("quota period", default `max 100000`): hard cap, e.g. `50000 100000` = half a CPU. Gotcha: a multi-threaded group can burn its quota early in the period and then sit **throttled** for the rest, a latency spike that looks like a hang.
 - `cpu.pressure`: CPU PSI for the group (time runnable but waiting for a CPU).
 
-**Device pattern:** foreground app group gets high `cpu.weight` and a `uclamp.min` boost; background group gets low weight and a `uclamp.max` cap. Android does exactly this through its cgroup/task-profile layer.
+**Device pattern:** foreground app group gets high `cpu.weight` and a `uclamp.min` boost; background group gets low weight and a `uclamp.max` cap. Android does this through its **task profiles** (`task_profiles.json`): named profiles that move a process between cgroups and set attributes such as `cpu.uclamp.min`, `cpu.uclamp.max` and the Android-only `cpu.uclamp.latency_sensitive` as apps change state.
 
 ## 6.11 Idle states
 
-### The concept
-
-When a CPU has nothing to run, the OS puts it into an idle state. Deeper states save more power but take longer to wake from, so the OS predicts how long the CPU will stay idle and picks the deepest state that pays off. Every wakeup costs energy, so batching timers and aligning periodic work lets CPUs sleep in long stretches. Chapter 7 covers this in depth.
-
-### In Linux
-
-- The **cpuidle** governor compares the predicted idle time with each state's exit latency and break-even residency.
-- **PM QoS** lets a driver or app cap the acceptable exit latency while it needs fast response.
-- With **NO_HZ** (tickless idle), an idle CPU stops its periodic tick, so it can stay asleep longer.
+When a CPU has nothing to run, the idle governor (Linux: **cpuidle**) picks the deepest idle state whose exit latency and break-even time fit the predicted idle period; with **NO_HZ** an idle CPU also stops its tick. Chapter 7 covers this.
 
 ## 6.12 Worked example: a glitch-free audio thread
 

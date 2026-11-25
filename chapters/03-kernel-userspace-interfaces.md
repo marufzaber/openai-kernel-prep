@@ -26,7 +26,9 @@
 
 ## 3.1 System calls from zero
 
-**The concept.** A **system call** is how a user program asks the kernel to do something it isn't allowed to do itself. The CPU runs user code at a low privilege level and the kernel at a high one. The only way up is a **trap**: an instruction that switches to the high level and jumps to an address the kernel registered at boot. User code can't choose where it lands, which is what makes the boundary safe.
+### The concept
+
+A **system call** is how a user program asks the kernel to do something it isn't allowed to do itself. The CPU runs user code at a low privilege level and the kernel at a high one. The only way up is a **trap**: an instruction that switches to the high level and jumps to an address the kernel registered at boot. User code can't choose where it lands, which is what makes the boundary safe.
 
 Every OS follows the same round trip:
 
@@ -60,7 +62,9 @@ sequenceDiagram
 
 **Cost.** A trivial syscall costs roughly a hundred nanoseconds to a few hundred, more with speculation mitigations. That's why hot paths avoid syscalls with shared memory (section 3.5), and why reading the clock usually needs no syscall at all.
 
-**In Linux** (arm64):
+### In Linux
+
+On arm64:
 
 - libc puts the number in `x8` and up to six arguments in `x0`–`x5`, then executes `svc #0`. The CPU moves from EL0 to EL1.
 - Entry code saves the user registers into a `struct pt_regs` (the saved user register set, at the top of the thread's kernel stack, roughly 16 KB) and calls `el0_svc()` (the arm64 C entry point for system calls).
@@ -73,7 +77,9 @@ sequenceDiagram
 
 ## 3.2 Touching user memory safely
 
-**The concept.** A syscall's pointer arguments are user virtual addresses. The kernel must not dereference them directly, for three reasons:
+### The concept
+
+A syscall's pointer arguments are user virtual addresses. The kernel must not dereference them directly, for three reasons:
 
 - **They may be malicious.** A pointer into kernel memory would let a caller read or overwrite the kernel.
 - **They may be unmapped or not yet faulted in.** The access may need a page fault (and therefore sleep), or may simply be invalid.
@@ -86,7 +92,7 @@ Two rules follow, in any OS:
 - **User copies may sleep**, because the page fault may need to read from disk or allocate memory. Never copy while holding a spinlock or in interrupt context.
 - **Copy once, validate the copy.** If you read a length from user memory, check it, then read it again to use it, another thread can change it in between: a **double fetch** (a TOCTOU bug, "time of check to time of use"). Copy the whole struct into kernel memory and work only on the copy.
 
-**In Linux.**
+### In Linux
 
 - `copy_from_user(dst, src, n)` / `copy_to_user(dst, src, n)` (copy a buffer; return the number of bytes **not** copied, 0 on success).
 - `get_user(x, ptr)` / `put_user(x, ptr)` (move a single scalar; return 0 or `-EFAULT`).
@@ -119,16 +125,11 @@ flowchart TD
 
 ## 3.3 Choosing a mechanism
 
-**The concept.** An OS offers several channels across the boundary. Pick by who calls, how often, and what flows:
+### The concept
 
-- **A new system call** for a system-wide feature not tied to any device. It's permanent and has the highest review bar.
-- **A command on a device handle** for controlling one device or object. Windows calls it `DeviceIoControl`, macOS uses IOKit user-client methods, Unix calls it `ioctl`.
-- **Stream reads and writes** on a handle for byte streams and events.
-- **Shared memory** for high-rate data with no syscall per item. The other side is untrusted, and memory ordering is your problem.
-- **Pollable wakeup handles** for "something changed, go look", composable with one wait-for-many call (`epoll`, `kqueue`, Windows I/O completion ports).
-- **A filesystem view of kernel objects** for simple attributes, one value per file.
+An OS offers several channels across the boundary. Pick by who calls, how often, and what flows: a **new system call** for a system-wide feature (permanent, highest review bar); a **command on a device handle** for controlling one device (`ioctl` on Unix, `DeviceIoControl` on Windows, IOKit user-client methods on macOS); **stream reads and writes** for byte streams and events; **shared memory** for high-rate data; **pollable wakeup handles** that compose with one wait-for-many call (`epoll`, `kqueue`, I/O completion ports); and a **filesystem view** of kernel objects for simple attributes.
 
-**In Linux.**
+### In Linux
 
 | Mechanism | Good for | Watch out for |
 | --- | --- | --- |
@@ -147,7 +148,9 @@ The pattern that wins most device questions is **"an fd per object, ioctls for c
 
 ## 3.4 ioctl ABI design
 
-**The concept.** A device-control command hands a command number and one argument (usually a pointer to a struct) to the driver behind a handle. Because it's a free-form channel, all the ABI discipline is on the interface designer. The struct crosses a boundary between programs built at different times, possibly for 32-bit and 64-bit, so its layout must be identical for all of them, and it must be able to grow.
+### The concept
+
+A device-control command hands a command number and one argument (usually a pointer to a struct) to the driver behind a handle. Because it's a free-form channel, all the ABI discipline is on the interface designer. The struct crosses a boundary between programs built at different times, possibly for 32-bit and 64-bit, so its layout must be identical for all of them, and it must be able to grow.
 
 The rules, true for any OS:
 
@@ -175,7 +178,7 @@ flowchart LR
 
 **Figure 3.3: Evolving an interface. Because v1 rejected unknown flags, every combination of old and new app and kernel either works or fails loudly. A v1 that ignored flags would make the new app silently misbehave on old kernels.**
 
-**In Linux.**
+### In Linux
 
 - **Command numbers** are built with `_IO`, `_IOR`, `_IOW`, `_IOWR` (macros that pack a direction, the argument's size, a "magic" type byte and a command number into 32 bits). `KVM_RUN` is `_IO(KVMIO, 0x80)` with `KVMIO = 0xAE`. Because the size is encoded, growing a struct silently changes the command number. (Windows' `CTL_CODE` macro packs similar fields.)
 - Types are `__u32`, `__u64`. Pointers travel as `__u64` and are converted with `u64_to_user_ptr()` (turn a `__u64` into a `void __user *`). Check padding with `pahole`; on 32-bit x86 a `__u64` is only 4-byte aligned, so padding differs.
@@ -231,13 +234,7 @@ static const struct file_operations demo_fops = {
 	.unlocked_ioctl = demo_ioctl,
 	.compat_ioctl   = compat_ptr_ioctl,     /* 32-bit callers, same structs */
 };
-
-static struct miscdevice demo_misc = {
-	.minor = MISC_DYNAMIC_MINOR,
-	.name  = "demo",
-	.fops  = &demo_fops,
-};
-module_misc_device(demo_misc);
+/* ...registered as /dev/demo with a struct miscdevice + module_misc_device() */
 ```
 
 `compat_ptr_ioctl` (a ready-made compat handler that just converts the 32-bit pointer argument) works only because the struct follows rules 1–3.
@@ -254,7 +251,9 @@ module_misc_device(demo_misc);
 
 ## 3.5 Shared-memory rings
 
-**The concept.** A syscall per event is too slow at high rates (millions of packets, frames or I/O requests a second). The fix always has the same shape: map one region into both sides, pass items through a ring with two indices, and use a syscall only to sleep or wake.
+### The concept
+
+A syscall per event is too slow at high rates (millions of packets, frames or I/O requests a second). The fix always has the same shape: map one region into both sides, pass items through a ring with two indices, and use a syscall only to sleep or wake.
 
 ![Figure 3.4: A shared ring with free-running indices](../figures/fig-3-4-shared-ring.svg)
 
@@ -270,16 +269,20 @@ How it works:
 
 Naming varies: the kernel's circular-buffer doc calls the producer's index `head`, while io_uring calls it `tail`. Say "producer index" and "consumer index" in an interview to avoid confusion.
 
-**In Linux.** Producer and consumer use `smp_store_release()` / `smp_load_acquire()`; the kernel reads a user-written index once with `READ_ONCE()`. Rings you know:
+### In Linux
 
-- **io_uring:** a submission ring (user → kernel) and a completion ring (kernel → user). Windows 11 added a similar interface, IoRing.
+Producer and consumer use `smp_store_release()` / `smp_load_acquire()`; the kernel reads a user-written index once with `READ_ONCE()`. Rings you know:
+
+- **io_uring:** a submission ring (user → kernel) and a completion ring (kernel → user). Windows 11 added a similar interface, IoRing. The device-security angle: Google reported in 2023 that 60% of its kernel exploit bounty submissions used io_uring, so Android blocks it for apps with seccomp and ChromeOS turns it off; mainline has a `kernel.io_uring_disabled` sysctl ([Google](https://security.googleblog.com/2023/06/learnings-from-kctf-vrps-42-linux.html)). A fast new interface is also new attack surface.
 - **`kvm_run`:** one shared page per vCPU (mmap of the vCPU fd at offset 0) that carries exit details both ways, one exit at a time.
 - **virtqueue:** guest ↔ host, the same pattern across a VM boundary. The driver produces into the *available* ring, the device into the *used* ring.
 - **perf ring buffer:** kernel → user sampling data.
 
 ## 3.6 Event notification: eventfd and epoll
 
-**The concept.** A process that serves many sources (sockets, devices, timers, other threads) needs **one call that sleeps until any of them is ready**. The OS gives each source a waitable handle and a readiness mechanism:
+### The concept
+
+A process that serves many sources (sockets, devices, timers, other threads) needs **one call that sleeps until any of them is ready**. The OS gives each source a waitable handle and a readiness mechanism:
 
 - Each kernel object keeps a **list of waiters** to wake when its state changes.
 - A wait-for-many facility registers a callback on every watched object; when one fires, the object goes on a ready list and the sleeping thread wakes.
@@ -287,7 +290,7 @@ Naming varies: the kernel's circular-buffer doc calls the producer's index `head
 
 Linux has `epoll`, BSD and macOS have `kqueue`, Windows has I/O completion ports (which deliver completions rather than readiness).
 
-**In Linux.**
+### In Linux
 
 - An **eventfd** is a 64-bit counter behind a file descriptor. `write(efd, &n, 8)` adds `n`; `read(efd, &v, 8)` returns the count and resets it to 0 (or blocks if it's 0). The kernel can signal one directly with `eventfd_signal()` (the in-kernel equivalent of writing 1).
 - **epoll** hooks a callback into each watched file's **wait queue** (the list of sleepers to wake when the file's state changes). When it fires, the file goes on epoll's ready list and the thread in `epoll_wait()` wakes.
@@ -313,66 +316,42 @@ sequenceDiagram
 
 **Figure 3.5: An ioeventfd kick. KVM matches the guest's doorbell write in the kernel and signals the eventfd; the vCPU goes straight back into the guest while your I/O thread wakes through epoll.**
 
-The related mechanisms, in one line each:
-
-- **ioeventfd:** a guest write to a registered address signals an eventfd instead of exiting to user space (Figure 3.5).
-- **irqfd:** writing an eventfd injects a guest interrupt. KVM hooks the eventfd's wait queue directly, so no ioctl is needed.
-- **vhost:** a kernel worker thread waits on the ioeventfd and signals the irqfd, so a virtio kick and its interrupt never touch the VMM.
+**irqfd** is the reverse direction (writing an eventfd injects a guest interrupt), and **vhost** is a kernel worker that waits on the ioeventfd and signals the irqfd, so a virtio kick and its interrupt never touch the VMM (section 4.5).
 
 File: [`code/c/eventfd_epoll.c`](../code/c/eventfd_epoll.c). Three quick writes produce one wakeup with a count of 3.
 
 ```c
-/* eventfd + epoll: the wakeup primitive behind irqfd, ioeventfd and vhost. */
-#include <pthread.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <sys/epoll.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
+int efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+int ep  = epoll_create1(EPOLL_CLOEXEC);
+struct epoll_event ev = { .events = EPOLLIN, .data.fd = efd };
+epoll_ctl(ep, EPOLL_CTL_ADD, efd, &ev);
 
-static void *kicker(void *arg)
-{
-	int efd = *(int *)arg;
-	uint64_t one = 1;
+/* another thread: three quick kicks */
+uint64_t one = 1;
+for (int i = 0; i < 3; i++)
+	write(efd, &one, sizeof(one));
 
-	for (int i = 0; i < 3; i++)             /* three kicks, close together */
-		if (write(efd, &one, sizeof(one)) != sizeof(one))
-			perror("write");
-	return NULL;
-}
-
-int main(void)
-{
-	int efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-	int ep = epoll_create1(EPOLL_CLOEXEC);
-	struct epoll_event ev = { .events = EPOLLIN, .data.fd = efd };
-	pthread_t t;
-	uint64_t count;
-
-	epoll_ctl(ep, EPOLL_CTL_ADD, efd, &ev);
-	pthread_create(&t, NULL, kicker, &efd);
-	pthread_join(t, NULL);
-
-	if (epoll_wait(ep, &ev, 1, 1000) == 1 &&
-	    read(efd, &count, sizeof(count)) == sizeof(count))
-		printf("woke once, counter = %llu\n", (unsigned long long)count);
-	return 0;
-}
+/* this thread: one wakeup, and read() returns the summed count */
+uint64_t count;
+if (epoll_wait(ep, &ev, 1, 1000) == 1 && read(efd, &count, sizeof(count)) == 8)
+	printf("woke once, counter = %llu\n", (unsigned long long)count);   /* 3 */
 ```
 
-Output: `woke once, counter = 3`. That coalescing is the point: a notification means "look at the ring", not "here is one item".
+That coalescing is the point: a notification means "look at the ring", not "here is one item".
 
 Two related fds: a **timerfd** makes a timer pollable, and a **pidfd** is a race-free handle to a process (it can't be confused with a later process that reuses the same PID).
 
 ## 3.7 Exposing kernel objects, and the stability rule
 
-**The concept.** User space needs to discover devices, read their attributes and hear about hotplug. OSes do it with three pieces:
+### The concept
+
+User space needs to discover devices, read their attributes and hear about hotplug. OSes do it with three pieces:
 
 - **A browsable tree of kernel objects** with their properties. macOS has the I/O Registry (`ioreg`); Linux has sysfs.
 - **Hotplug events** broadcast when a device appears, changes or goes away, so a user-space daemon can create device nodes, load firmware and set permissions.
 - **A stability promise.** Once an app depends on something it can observe, changing it breaks the app. So debugging interfaces live somewhere explicitly unstable.
 
-**In Linux.**
+### In Linux
 
 - **sysfs** (`/sys`) exposes kernel objects (devices, drivers, buses) as directories, with one text value per attribute file. A driver fills an attribute with `sysfs_emit()` (the bounded printf for sysfs show functions). Each attribute is documented under `Documentation/ABI`.
 - **uevents** are netlink messages the kernel broadcasts on hotplug. `udev` (or a device's own hotplug daemon) listens and acts on them.
@@ -381,7 +360,9 @@ Two related fds: a **timerfd** makes a timer pollable, and a **pidfd** is a race
 
 ## 3.8 Designing an interface in an interview
 
-**The concept.** Work through these out loud. None of them is Linux-specific:
+### The concept
+
+Work through these out loud. None of them is Linux-specific:
 
 1. **Callers:** who calls it, how often, at what privilege? That picks the mechanism (section 3.3).
 2. **Object model:** what does the handle represent? Tie kernel state to the handle so closing it, or the process crashing, cleans up.
@@ -392,7 +373,9 @@ Two related fds: a **timerfd** makes a timer pollable, and a **pidfd** is a race
 7. **Failure:** which error for each case, what a partial success looks like, 32-bit callers.
 8. **Testing:** functional tests plus fuzzing of the command surface.
 
-**In Linux.** Permission is checked at `open()` of the device node and per call; tests go under `tools/testing/selftests`, and syzkaller fuzzes the ioctl surface.
+### In Linux
+
+Permission is checked at `open()` of the device node and per call; tests go under `tools/testing/selftests`, and syzkaller fuzzes the ioctl surface.
 
 **Worked example: "Stream frames from a camera sensor to an app."**
 

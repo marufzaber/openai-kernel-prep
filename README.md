@@ -4,7 +4,7 @@ Crash-course tutorials, runnable code and a question bank for OpenAI's Consumer 
 
 **Start here:** [plan/sprint-plan.md](plan/sprint-plan.md) has the schedule, the interview loop and the recruiter checklist.
 
-Every chapter has the same shape: *Why it matters* → *At a glance* (the whole chapter in a few bullets plus one figure) → sections with figures → a `<details>` self-test. Kernel names are kept to a short list, and each one is explained in brackets the first time it appears.
+Every chapter has the same shape: *Why it matters* → *At a glance* (concepts first, then Linux) → sections, each split into *The concept* (any OS) and *In Linux*, with figures → a `<details>` self-test. Kernel names are kept to a short list, and each one is explained in brackets the first time it appears.
 
 ## Chapters
 
@@ -23,6 +23,8 @@ Every chapter has the same shape: *Why it matters* → *At a glance* (the whole 
 | 12 | [Device OS design walkthroughs](chapters/12-device-os-design-walkthroughs.md) | | |
 | 17 | [Filesystems, storage and crash consistency](chapters/17-filesystems-storage-and-crash-consistency.md) | | |
 | 18 | [User-space platform: services, IPC, crashes, time, graphics, keys](chapters/18-userspace-platform-ipc-graphics-and-security-services.md) | | |
+| 19 | [Networking stack](chapters/19-networking-stack.md) | | |
+| 20 | [Kernel development workflow: patches, testing, bisect](chapters/20-kernel-development-workflow.md) | | |
 
 [SOURCES.md](SOURCES.md) lists what the material was checked against.
 

@@ -25,28 +25,28 @@
 
 ## 2.1 What can run at the same time as your code
 
-**The concept.** A **race** is a bug where the result depends on the timing of two pieces of code touching the same data. A **critical section** is code that must not overlap with another critical section on the same data. Any kernel faces four sources of overlap:
+### The concept
+
+A **race** is a bug where the result depends on the timing of two pieces of code touching the same data. A **critical section** is code that must not overlap with another critical section on the same data. Any kernel faces four sources of overlap:
 
 1. **Other CPUs.** A phone SoC has 6–8 cores, and any of them can run the same function on the same data at the same moment.
 2. **Preemption.** If the kernel is preemptible, the scheduler can stop your thread mid-function and run another one on the same CPU.
 3. **Hardware interrupts.** A device raises an interrupt; the CPU stops whatever it was doing and runs the handler.
 4. **Deferred interrupt work.** Handlers do the minimum and defer the rest (processing received packets, timer callbacks) to run soon after, still outside any thread. Windows calls these DPCs (deferred procedure calls); Linux calls them softirqs.
 
-Each tool covers some of these:
-
-- A lock between CPUs handles (1).
-- Disabling preemption handles (2).
-- Disabling interrupts on the local CPU handles (3) and (4), but only on that CPU.
-
-Real code usually needs a combination.
+A lock between CPUs handles (1), disabling preemption handles (2), and disabling interrupts on the local CPU handles (3) and (4), but only on that CPU. Real code usually needs a combination.
 
 **From the VMM side:** your vCPU threads and I/O threads are cases (1) and (2): ordinary threads on several cores, preempted by the scheduler. Cases (3) and (4) have no everyday user-space equivalent except **signal handlers**, which interrupt a thread at an arbitrary instruction. Keep that analogy: "what's safe in an interrupt handler" is a stricter version of "what's async-signal-safe".
 
-**In Linux.** The kernel can be built non-preemptible, voluntarily preemptible, or fully preemptible (`CONFIG_PREEMPT`). Write code that is correct under full preemption. Softirqs run when a hard interrupt returns, or in the per-CPU `ksoftirqd` thread when there's too much of them.
+### In Linux
+
+The kernel can be built non-preemptible, voluntarily preemptible, or fully preemptible (`CONFIG_PREEMPT`). Write code that is correct under full preemption. Softirqs run when a hard interrupt returns, or in the per-CPU `ksoftirqd` thread when there's too much of them.
 
 ## 2.2 Execution contexts
 
-**The concept.** At any moment, kernel code runs either on behalf of a thread or on behalf of an interrupt. That **context** decides what the code may do:
+### The concept
+
+At any moment, kernel code runs either on behalf of a thread or on behalf of an interrupt. That **context** decides what the code may do:
 
 - **Thread context:** a system call, a kernel thread, a queued work item. There is a thread to put to sleep, so the code **may block**: wait for I/O, take a sleeping lock, take a page fault.
 - **Interrupt context:** a hardware interrupt handler or deferred interrupt work. It borrowed whatever thread was running when the interrupt hit. Blocking would put that unrelated thread to sleep, maybe while it holds a lock the handler needs, so it **may not block**.
@@ -55,12 +55,7 @@ Real code usually needs a combination.
 
 Other OSes encode the same rule differently. Windows has **IRQLs** (interrupt request levels): code at DISPATCH_LEVEL or above can't wait or touch pageable memory. An RTOS usually provides separate "from ISR" versions of its API that never block.
 
-**In Linux.** There are four contexts:
-
-- **Process context:** syscalls, kernel threads, workqueue items, threaded IRQ handlers. May sleep.
-- **Softirq context:** the "bottom half" (deferred interrupt work). May not sleep.
-- **Hard IRQ context:** the device's handler, with local interrupts off for its duration. Keep it short.
-- **NMI context:** a non-maskable interrupt (perf sampling, the hard-lockup watchdog; pseudo-NMI on arm64). It can land while any lock is held, so it can't even take an ordinary spinlock.
+### In Linux
 
 ```mermaid
 flowchart TD
@@ -74,31 +69,37 @@ flowchart TD
 
 | Context | May sleep? | `mutex_lock()`? | Spinlock? | Typical code |
 | --- | --- | --- | --- | --- |
-| Process | Yes | Yes | Yes | Syscalls, kthreads, workqueues |
-| Softirq | No | No | Yes | Net RX, timers, tasklets |
-| Hard IRQ | No | No | Yes | Device interrupt handler |
-| NMI | No | No | No | perf, watchdog |
+| Process | Yes | Yes | Yes | Syscalls, kthreads, workqueue items, threaded IRQ handlers |
+| Softirq ("bottom half") | No | No | Yes | Net RX, timers, tasklets |
+| Hard IRQ (local IRQs off) | No | No | Yes | Device interrupt handler; keep it short |
+| NMI | No | No | No | perf sampling, hard-lockup watchdog (pseudo-NMI on arm64) |
+
+An NMI can land while any lock is held, so it can't even take an ordinary spinlock.
 
 `might_sleep()` (a debug check at the top of every function that can sleep) catches sleeping in atomic context. With `CONFIG_DEBUG_ATOMIC_SLEEP` on, it prints "BUG: sleeping function called from invalid context". Functions that may sleep include `mutex_lock()`, `kmalloc(GFP_KERNEL)`, `copy_from_user()` and anything that waits.
 
 **Bridge:** when your VMM calls `KVM_RUN`, the vCPU thread enters the kernel in process context, so KVM may sleep there (it does, when the guest executes WFI). When your VMM writes an irqfd, KVM's injection callback runs from the eventfd's wakeup path, which can be atomic context. That's why that path takes spinlocks and defers anything that might sleep to a work item.
 
-**Interview angle:** "Why can't a softirq call `mutex_lock()`?" Because it would sleep, and a softirq has no thread of its own. It would put to sleep whatever unrelated thread it interrupted, possibly one holding locks it needs.
-
 ## 2.3 Atomic operations
 
-**The concept.** An **atomic operation** is a read-modify-write (increment, compare-and-swap) that no other CPU can split in half. It's the cheapest synchronization there is, and it's what every lock is built from. Use one when the shared state is a single integer or flag. As soon as two values must change together, you need a lock.
+### The concept
+
+An **atomic operation** is a read-modify-write (increment, compare-and-swap) that no other CPU can split in half. It's the cheapest synchronization there is, and it's what every lock is built from. Use one when the shared state is a single integer or flag. As soon as two values must change together, you need a lock.
 
 Hardware provides atomics two ways. Older Arm cores use a **load-exclusive / store-exclusive** pair that retries if another CPU touched the line in between. Newer Arm cores (LSE) and x86 have single instructions such as `LDADD` and `LOCK XADD`. In C11 and C++ these are `atomic_int` and `std::atomic<int>`.
 
-**In Linux.** `atomic_t` (a 32-bit integer only touched through atomic helpers) and `atomic64_t` cover counters and flags. One ordering rule is worth knowing ([atomic_t.txt](https://docs.kernel.org/core-api/wrappers/atomic_t.html)):
+### In Linux
+
+`atomic_t` (a 32-bit integer only touched through atomic helpers) and `atomic64_t` cover counters and flags. One ordering rule is worth knowing ([atomic_t.txt](https://docs.kernel.org/core-api/wrappers/atomic_t.html)):
 
 - Atomics that **return a value** (`atomic_inc_return()`, `atomic_cmpxchg()`) are fully ordered, like a full barrier on each side.
-- Atomics that **return nothing** (`atomic_inc()`) imply no ordering at all.
+- Atomics that **return nothing** (`atomic_inc()`) imply no ordering at all, and a **failed** conditional op such as `atomic_cmpxchg()` is unordered too.
 
 ## 2.4 Spinlocks and interrupts
 
-**The concept.** A **spinlock** is a lock where a waiter loops ("spins") until the holder releases it. It never sleeps, so it works in atomic context. It's cheap when sections are short (a few hundred instructions). A spinlock holder must not be preempted, or every other CPU would spin while it sits descheduled, so taking one also disables preemption.
+### The concept
+
+A **spinlock** is a lock where a waiter loops ("spins") until the holder releases it. It never sleeps, so it works in atomic context. It's cheap when sections are short (a few hundred instructions). A spinlock holder must not be preempted, or every other CPU would spin while it sits descheduled, so taking one also disables preemption.
 
 The danger is an interrupt on the **same CPU**:
 
@@ -122,7 +123,9 @@ sequenceDiagram
 
 The fix: thread code disables interrupts **on its own CPU** while holding the lock. Other CPUs' interrupt handlers still run and simply spin until the lock is free. Every kernel with interrupt handlers has this rule; an RTOS often uses "disable interrupts" alone as its critical section on a single core.
 
-**In Linux.** The lock variants package up the combinations:
+### In Linux
+
+The lock variants package up the combinations:
 
 | Data shared between | Process side | Other side |
 | --- | --- | --- |
@@ -133,7 +136,6 @@ The fix: thread code disables interrupts **on its own CPU** while holding the lo
 
 - `spin_lock_irqsave(lock, flags)` (take the lock and disable local interrupts, saving their previous state in `flags`) is the safe default when you don't know whether IRQs are already off. `spin_lock_irq()` assumes they were on and unconditionally re-enables them on unlock.
 - `spin_lock_bh()` (take the lock and disable softirqs on this CPU) is cheaper than disabling all interrupts.
-- A hard IRQ handler can use plain `spin_lock()` because local IRQs are already off.
 
 Compilable version: [`code/kernel/demo_sync.c`](../code/kernel/demo_sync.c)
 
@@ -171,28 +173,27 @@ u64 stats_read_and_clear(void)                  /* process context */
 
 ## 2.5 Mutexes, reader-writer locks and priority inversion
 
-**The concept.** A **mutex** is a sleeping lock: a waiter is put to sleep and woken when the lock is released. It costs a context switch when contended, but waiters burn no CPU, and the holder may itself sleep (allocate memory, wait for hardware). It's the default lock in thread context. A mutex has an **owner**: only the thread that locked it may unlock it.
+### The concept
+
+A **mutex** is a sleeping lock: a waiter is put to sleep and woken when the lock is released. It costs a context switch when contended, but waiters burn no CPU, and the holder may itself sleep (allocate memory, wait for hardware). It's the default lock in thread context. A mutex has an **owner**: only the thread that locked it may unlock it.
 
 A **reader-writer lock** lets many readers in at once but a writer alone. It helps when read sections are long. For short read sections it often loses, because every reader still writes the lock's shared counter, and that cache line bounces between CPUs. A **semaphore** is a counter with no owner, used to limit how many threads may proceed at once.
 
-**Priority inversion** is the classic scheduling hazard with sleeping locks:
+**Priority inversion** is the classic hazard with sleeping locks: a high-priority thread waits for a lock whose low-priority holder is kept off the CPU by a medium-priority thread. The fix is **priority inheritance** (boost the holder while a higher-priority thread waits); section 6.7 has the details and the Mars Pathfinder story.
 
-1. A low-priority thread holds a lock.
-2. A high-priority thread blocks on it.
-3. A medium-priority thread, which needs no lock, keeps the low one off the CPU. The high-priority thread now waits on the medium one.
-
-The fix is **priority inheritance**: while a thread holds a lock that a higher-priority thread waits for, it runs at the waiter's priority. The Mars Pathfinder resets in 1997 were this bug, and RTOS mutexes (VxWorks, FreeRTOS) offer priority inheritance for that reason.
-
-**In Linux.**
+### In Linux
 
 - `struct mutex` is the sleeping lock. It behaves like the `pthread_mutex_t` you use in the VMM, which sleeps in the kernel via a futex when contended. It can't be taken recursively, in atomic context, or while holding a spinlock. Nice to know: it spins briefly before sleeping if the owner is running on another CPU ("optimistic spinning"), so short sections stay fast.
 - `rw_semaphore` (the sleeping reader-writer lock) is the one to know: `mmap_lock` (the lock on a process's address space, Chapter 1) is one.
 - `rwlock_t` is the spinning version. Readers can starve writers, so new code usually prefers RCU.
 - `rt_mutex` implements priority inheritance; a plain mutex doesn't. PREEMPT_RT builds its sleeping spinlocks on it.
+- **Scope-based unlocking** (`<linux/cleanup.h>`, 6.5): `guard(mutex)(&dev->lock);` releases the lock when the enclosing scope ends, on every return path, like a C++ `std::lock_guard`; `scoped_guard(spinlock_irqsave, &l) { ... }` limits it to a block. New code and reviews use it widely, so expect to read it ([docs](https://docs.kernel.org/core-api/cleanup.html)).
 
 ## 2.6 Seqlocks and per-CPU data
 
-**The concept.** Two more ways to avoid making readers pay:
+### The concept
+
+Two more ways to avoid making readers pay:
 
 - **Sequence lock (seqlock).** Writers take an ordinary lock and bump a sequence counter before and after writing, so the counter is odd during a write. A reader records the counter, copies the data, and retries if the counter was odd or has changed. Readers never block writers and never write shared memory. It suits small data read constantly and written rarely, like the current time.
 - **Per-CPU data.** Give each CPU its own copy of a variable, so nothing is shared and nothing needs a lock. A reader that wants the total sums all the copies; the sum is approximate while updates continue, which is fine for statistics.
@@ -201,7 +202,9 @@ The seqlock's catch: a reader may see half-written data before it retries. So ne
 
 **False sharing:** two hot variables that happen to sit in the same 64-byte cache line force that line to bounce between CPUs even though nothing is logically shared. Per-CPU data and careful struct layout avoid it.
 
-**In Linux.** The timekeeping state behind `clock_gettime()` is protected by a seqlock, which is how the vDSO reads the time without a syscall (Chapter 3). Compilable version: [`code/kernel/demo_wait.c`](../code/kernel/demo_wait.c)
+### In Linux
+
+The timekeeping state behind `clock_gettime()` is protected by a seqlock, which is how the vDSO reads the time without a syscall (Chapter 3). Compilable version: [`code/kernel/demo_wait.c`](../code/kernel/demo_wait.c)
 
 ```c
 do {
@@ -214,7 +217,9 @@ do {
 
 ## 2.7 Which lock do I use?
 
-**The concept.** Walk from the cheapest option to the most expensive, and stop at the first that fits. Each step down accepts more cost: sharing, then blocking readers, then spinning.
+### The concept
+
+Walk from the cheapest option to the most expensive, and stop at the first that fits. Each step down accepts more cost: sharing, then blocking readers, then spinning.
 
 ```mermaid
 flowchart TD
@@ -241,7 +246,7 @@ flowchart TD
 
 ## 2.8 RCU from zero
 
-**The concept.**
+### The concept
 
 *The problem.* A routing table, a config struct or a list of devices is read millions of times a second and changed rarely. Even a reader-writer lock makes every reader write a shared counter. We want readers that write nothing shared.
 
@@ -260,7 +265,9 @@ flowchart TD
 
 This family of techniques is called **safe memory reclamation**. FreeBSD's kernel has `epoch(9)` for the same job, and **hazard pointers** solve it by having each reader announce the pointer it's using. **User-space analogy:** RCU is the "swap a `std::shared_ptr` to an immutable config" pattern, except readers don't touch a refcount; instead the writer waits until every thread has provably stopped looking.
 
-**In Linux.** In the classic implementation, `rcu_read_lock()` just disables preemption, so the read side costs nothing. (Nice to know: with `CONFIG_PREEMPT_RCU` readers can be preempted, and the kernel tracks preempted readers explicitly. The rules for you are the same.) The names interviewers use:
+### In Linux
+
+In the classic implementation, `rcu_read_lock()` just disables preemption, so the read side costs nothing. (Nice to know: with `CONFIG_PREEMPT_RCU` readers can be preempted, and the kernel tracks preempted readers explicitly. The rules for you are the same.) The names interviewers use:
 
 - `rcu_read_lock()` / `rcu_read_unlock()` (mark a read section; no sleeping inside).
 - `rcu_dereference(p)` (load an RCU-protected pointer inside a read section; free on arm64, but it documents the access for tools).
@@ -270,42 +277,32 @@ This family of techniques is called **safe memory reclamation**. FreeBSD's kerne
 Compilable version: [`code/kernel/demo_sync.c`](../code/kernel/demo_sync.c)
 
 ```c
-struct cfg {
-	int threshold;
-	struct rcu_head rcu;
-};
+struct cfg { int threshold; struct rcu_head rcu; };
+static struct cfg __rcu *cur_cfg;               /* set at init, never NULL */
+static DEFINE_SPINLOCK(cfg_lock);               /* serializes updaters only */
 
-static struct cfg __rcu *cur_cfg;
-static DEFINE_SPINLOCK(cfg_lock);              /* serializes updaters only */
-
-int cfg_threshold(void)
+int cfg_threshold(void)                         /* reader: no locks, no shared writes */
 {
-	struct cfg *c;
 	int v;
 
 	rcu_read_lock();                        /* no sleeping until unlock */
-	c = rcu_dereference(cur_cfg);
-	v = c ? c->threshold : 0;
-	rcu_read_unlock();                      /* c must not be used after this */
+	v = rcu_dereference(cur_cfg)->threshold;
+	rcu_read_unlock();                      /* the pointer is dead after this */
 	return v;
 }
 
-int cfg_update(int threshold)
+int cfg_update(int threshold)                   /* writer: copy, publish, defer free */
 {
-	struct cfg *new, *old;
+	struct cfg *new = kmalloc(sizeof(*new), GFP_KERNEL), *old;
 
-	new = kmalloc(sizeof(*new), GFP_KERNEL);
 	if (!new)
 		return -ENOMEM;
 	new->threshold = threshold;             /* initialize fully, then publish */
-
 	spin_lock(&cfg_lock);
 	old = rcu_dereference_protected(cur_cfg, lockdep_is_held(&cfg_lock));
 	rcu_assign_pointer(cur_cfg, new);       /* readers now see old or new */
 	spin_unlock(&cfg_lock);
-
-	if (old)
-		kfree_rcu(old, rcu);            /* free after a grace period */
+	kfree_rcu(old, rcu);                    /* free after a grace period */
 	return 0;
 }
 ```
@@ -321,7 +318,9 @@ Rules to state without hesitation ([What is RCU?](https://docs.kernel.org/RCU/wh
 
 ## 2.9 Object lifetimes and the lookup-vs-free race
 
-**The concept.** Every pointer you use needs an answer to "what keeps this object alive right now?" There are three good answers:
+### The concept
+
+Every pointer you use needs an answer to "what keeps this object alive right now?" There are three good answers:
 
 1. **A lock held for the whole use.** The object can't be removed while you hold the lock that guards its container.
 2. **A reference count.** Each user holds a reference; whoever drops the last one frees the object.
@@ -349,7 +348,7 @@ The fix has two parts:
 1. Take a reference **while the object is still guaranteed alive**: under the table's lock, or inside a read section whose free is deferred.
 2. **Refuse an object whose count has already reached zero.** Its release is already running; incrementing from zero would revive a dying object.
 
-**In Linux.**
+### In Linux
 
 - `refcount_t` (an atomic counter that saturates and warns instead of wrapping to zero, defeating overflow exploits) and `kref` (a `refcount_t` plus a release callback run when it hits zero).
 - `kref_get_unless_zero()` (increment only if the count isn't already zero) is part 2 of the fix.
@@ -374,17 +373,11 @@ sequenceDiagram
 Compilable version: [`code/kernel/demo_sync.c`](../code/kernel/demo_sync.c)
 
 ```c
-struct session {
-	u32 id;
-	struct kref ref;
-	struct hlist_node node;
-	struct rcu_head rcu;
-};
-
+struct session { u32 id; struct kref ref; struct hlist_node node; struct rcu_head rcu; };
 static DEFINE_HASHTABLE(sessions, 6);
-static DEFINE_SPINLOCK(sessions_lock);
+static DEFINE_SPINLOCK(sessions_lock);          /* serializes add/remove */
 
-static void session_release(struct kref *ref)
+static void session_release(struct kref *ref)   /* runs when the count hits 0 */
 {
 	struct session *s = container_of(ref, struct session, ref);
 
@@ -399,28 +392,24 @@ struct session *session_get(u32 id)
 	struct session *s;
 
 	rcu_read_lock();
-	hash_for_each_possible_rcu(sessions, s, node, id) {
+	hash_for_each_possible_rcu(sessions, s, node, id)
 		/* The object may be on its way out: only take a live reference. */
 		if (s->id == id && kref_get_unless_zero(&s->ref)) {
 			rcu_read_unlock();
 			return s;
 		}
-	}
 	rcu_read_unlock();
 	return NULL;
 }
 
-void session_put(struct session *s)
-{
-	kref_put(&s->ref, session_release);
-}
+void session_put(struct session *s) { kref_put(&s->ref, session_release); }
 ```
 
 RCU keeps the memory valid during the walk; `kref_get_unless_zero()` refuses an object that is dying. Neither is enough alone: without RCU the memory could be freed under the walk, and without the "unless zero" check A could revive an object whose release is already running.
 
 ## 2.10 Memory ordering on arm64
 
-**The concept.**
+### The concept
 
 *Why order isn't guaranteed.* Two layers reorder memory accesses that look sequential in your C code:
 
@@ -462,7 +451,7 @@ sequenceDiagram
 
 **How to talk about this as a VMM engineer:** you've already handled this exact problem in virtio queues, where the guest and the VMM are two CPUs sharing memory. Say "the producer writes the descriptor, then release-stores the index; the consumer acquire-loads the index, then reads the descriptor", and that virtio's `virtio_wmb()` / `virtio_rmb()` exist for the same reason.
 
-**In Linux.**
+### In Linux
 
 ```c
 /* CPU 0 */                                /* CPU 1 */
@@ -504,14 +493,16 @@ wake_up_process(sleeper);                       /* reads the task state */
 
 ## 2.11 Deadlocks and the tools that find them
 
-**The concept.** A **deadlock** needs a cycle of waiting. The two classics:
+### The concept
+
+A **deadlock** needs a cycle of waiting. The two classics:
 
 - **ABBA:** path 1 takes lock A then B; path 2 takes B then A. Each holds one and waits for the other. Fix: one global lock order, documented next to the locks.
 - **Self-deadlock:** taking a lock you already hold, including the interrupt case in section 2.4.
 
 Deadlocks are rare in testing and common in the field, so the useful tools find a cycle that *could* happen rather than waiting for one that does. Windows' Driver Verifier has a deadlock-detection mode on the same principle.
 
-**In Linux.**
+### In Linux
 
 | Tool | Finds | How |
 | --- | --- | --- |
@@ -519,7 +510,6 @@ Deadlocks are rare in testing and common in the field, so the useful tools find 
 | KCSAN | Data races | Compiler instrumentation plus sampled watchpoints on plain accesses ([docs](https://docs.kernel.org/dev-tools/kcsan.html)) |
 | `CONFIG_DEBUG_ATOMIC_SLEEP` | Sleeping in atomic context | Checks in `might_sleep()` |
 | KASAN | Use-after-free, out-of-bounds | Shadow memory checks on every access (Chapter 5) |
-| `lock_stat` (nice to know) | Contention | Wait and hold times per lock class |
 
 lockdep's power is that the deadlock never has to happen. If one test takes A then B and another takes B then A, it reports on the second, even on a single-threaded run. It also flags a lock taken in a hard IRQ handler and elsewhere with IRQs enabled: the exact bug from section 2.4. KCSAN is why lockless accesses should use `READ_ONCE()` / `WRITE_ONCE()`: marked accesses tell it the race is intentional.
 
@@ -554,4 +544,4 @@ lockdep's power is that the deadlock never has to happen. If one test takes A th
 14. Your driver frees its private struct in `remove()`, and a crash shows a timer callback touching freed memory. What's missing?
     <details><summary>Answer</summary>Stopping the async work first: <code>timer_shutdown_sync()</code> (and <code>cancel_work_sync()</code>, <code>free_irq()</code> for other callbacks) before the free.</details>
 15. Which atomics give you ordering for free in Linux?
-    <details><summary>Answer</summary>Value-returning ones (<code>atomic_inc_return()</code>, <code>cmpxchg</code>) are fully ordered. Void ones (<code>atomic_inc()</code>) give no ordering.</details>
+    <details><summary>Answer</summary>Value-returning ones (<code>atomic_inc_return()</code>, a successful <code>cmpxchg</code>) are fully ordered. Void ones (<code>atomic_inc()</code>) and failed conditional ones give no ordering.</details>

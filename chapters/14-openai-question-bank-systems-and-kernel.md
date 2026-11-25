@@ -1,14 +1,14 @@
 # Chapter 14: OpenAI question bank: systems and kernel
 
-> **Why it matters:** These are the short-answer questions of the technical conversations and the kernel deep-dive: both roles, every systems round. Drill them out loud: say your answer in under two minutes, then open the answer and compare.
+> **Why it matters:** These are the short-answer questions of the technical conversations and the kernel deep dive: both roles, every systems round. Drill them out loud in under two minutes each, then open the answer and compare.
 
 ## At a glance
 
 The 10 most likely to come up, as OS ideas first. If you can only drill ten, drill these.
 
-- **Q12. What happens in a system call such as `read()`?** Trap into kernel mode → dispatch by call number → look up the open file behind the descriptor → serve from the in-memory file cache (storage on a miss) → copy into the caller's buffer → return, maybe switching tasks on the way out.
+- **Q12. What happens in `read()`?** Trap into kernel mode → dispatch by call number → find the open file behind the descriptor → serve from the file cache (storage on a miss) → copy to the caller → return, maybe switching tasks.
 - **Q13. A program allocates 1 GB, then touches it.** Allocation only reserves address space; each first touch faults in a zeroed page (**demand paging**). Under pressure the OS reclaims memory, and as a last resort kills a process. Same as guest RAM in your VMM.
-- **Q15. Why can't you sleep holding a spinlock?** A spinlock makes waiters busy-wait. If the holder sleeps, they burn CPU until it wakes, and if it switched off preemption or interrupts it may never be scheduled again: deadlock.
+- **Q15. Why can't you sleep holding a spinlock?** Waiters busy-wait, and a holder that disabled preemption or interrupts may never be scheduled again: deadlock.
 - **Q1. What may an interrupt handler do?** Acknowledge the device and defer the rest. It has no thread of its own to put to sleep, so no blocking, no sleeping locks, no touching user memory.
 - **Q5. Which primitive protects shared state?** Don't share → atomic → spinlock (interrupt involved or tiny section) → sleeping lock (holder may block) → read-copy-update (read-mostly pointers).
 - **Q16. A bad pointer reaches a system call.** The kernel checks the range is user memory and recovers from a fault there with an error instead of crashing. Copy user data once, validate the copy, use only the copy.
@@ -20,17 +20,13 @@ The 10 most likely to come up, as OS ideas first. If you can only drill ten, dri
 
 ## How to drill
 
-1. Read the question; answer out loud, timed.
-2. Open the answer. Note what you missed, not what you said differently.
-3. Next session, start with the ones you missed.
+Answer out loud, timed; open the answer and note what you *missed*; start the next session with those. Give the any-OS answer first: the **In Linux** part is the follow-up a kernel interviewer pushes into. Section references point to the chapter that teaches the topic.
 
-Each group starts with **concept questions** that any OS has an answer to; give that answer first. The **In Linux** questions and the "In Linux" part of an answer are the follow-up a kernel interviewer will push into. Section references point to the chapter that teaches the topic.
+## Group A: embedded fundamentals
 
-## Group A: reported for OpenAI embedded roles
+Questions marked **(Reported)** are listed in a prep site's OpenAI embedded guide ([Dataford](https://dataford.io/interview-guides/openai/embedded-engineer), aggregated, not first-hand); the rest are close variants. All are any-OS concepts; the Linux line is the follow-up.
 
-Reported by a prep site ([Dataford](https://dataford.io/interview-guides/openai/embedded-engineer)). All ten are any-OS concepts; the Linux line, where there is one, is the follow-up.
-
-**1. Process, thread, interrupt handler: what's the difference, and what may an interrupt handler do?**
+**1. Process, thread, interrupt handler: what's the difference, and what may an interrupt handler do?** (Reported.)
 
 <details><summary>Answer</summary>
 
@@ -84,7 +80,7 @@ In order of preference:
 
 </details>
 
-**6. What is priority inversion and how is it fixed?**
+**6. What is priority inversion and how is it fixed?** (Reported.)
 
 <details><summary>Answer</summary>
 
@@ -108,7 +104,7 @@ Caches keep recently used memory close to the CPU, so data layout and false shar
 
 </details>
 
-**9. Write a filter that removes noise from a sensor stream.**
+**9. Write a filter that removes noise from a sensor stream in real time.** (Reported.)
 
 <details><summary>Answer</summary>
 
@@ -116,7 +112,7 @@ An exponential moving average needs one state variable: `y += (x - y) >> k` in f
 
 </details>
 
-**10. Explain Rust ownership and borrowing to a C++ programmer.**
+**10. Explain Rust ownership and borrowing to a C++ programmer.** (Reported, if you claim Rust.)
 
 <details><summary>Answer</summary>
 
@@ -124,11 +120,34 @@ One owner per value, like a `unique_ptr` the compiler enforces everywhere. Borro
 
 </details>
 
+**46. Design a driver framework for a family of sensors on different buses (I2C, SPI).** (Reported.)
+
+<details><summary>Answer</summary>
+
+Separate three things: the **bus** (how bytes move: I2C, SPI), the **device** (which registers mean what), and the **class interface** user space sees (a sample stream with units and timestamps, regardless of chip). Each sensor driver describes its registers once against a register-access layer that hides the bus, so one driver serves the I2C and SPI variants. The board description (device tree or ACPI) says which chip sits on which bus, and the driver model matches and probes it (Chapter 9). Buffered samples go through a ring with timestamps taken in the interrupt.
+
+**In Linux:** **regmap** (register-map abstraction over I2C, SPI and MMIO, with caching) and the **IIO** subsystem (industrial I/O: the class interface for ADCs, IMUs and other sensors, with buffers and triggers).
+
+</details>
+
+**47. Design logging for a device with limited flash. How do you ensure no logs are lost in a crash?** (Reported.)
+
+<details><summary>Answer</summary>
+
+- **Hot path in RAM:** a fixed-size ring of records, overwriting the oldest and counting drops (section 16.4). Writing to flash on every line wears it out and adds latency.
+- **Crash survival:** keep the ring (or the last part of it) in a reserved RAM region that survives a warm reset, and copy it to flash on the next boot. On a panic, flush synchronously; on a hard hang, the watchdog reset still leaves the RAM region.
+- **On flash:** append-only segments, each record with a length, sequence number and CRC, so recovery stops cleanly at a torn tail (section 16.3). Rotate segments by size, rate-limit chatty sources, and batch writes so each flash page is written once.
+- **Say the limit honestly:** a power cut loses whatever was only in volatile RAM; shrink that window with periodic flushes, or a small capacitor-backed write on brown-out where hardware allows.
+
+**In Linux:** the printk ring buffer read through `/dev/kmsg`, **pstore/ramoops** (kernel log kept in reserved RAM across reboot, section 5.9), and a user-space logger that writes size-capped files.
+
+</details>
+
 ## Group B: likely from the job postings
 
-### Concepts (any OS)
+### The concept
 
-**11. What happens between power-on and the first user process?**
+**11. What happens between power-on and the first user process?** (Reported.)
 
 <details><summary>Answer</summary>
 
@@ -192,7 +211,7 @@ Waiters on a spinlock busy-wait, burning their CPUs until you wake. And code hol
 
 <details><summary>Answer</summary>
 
-Default to user space. Use the kernel only when the code must run in interrupt context, needs privileged hardware access, or the boundary crossing is too slow. Kernel code is harder to update, and a bug there compromises everything. Microkernels (and Fuchsia) push even drivers out to user space for this reason.
+Default to user space. Use the kernel only when the code must run in interrupt context, needs privileged hardware access, or the boundary crossing is too slow. Kernel code is harder to update, and a bug there compromises everything; microkernels (and Fuchsia) push even drivers out to user space for this reason. Often the answer is a thin driver exposing mechanism, with policy in a user-space service.
 
 </details>
 
@@ -208,7 +227,7 @@ Layer it: a process sandbox (own user ID, filesystem and network view, a system-
 
 <details><summary>Answer</summary>
 
-Walk through section 3.8: who calls it and how often, the object model (usually an fd), control vs. data path, blocking behaviour, how it evolves, security, failure modes, tests. Bring your KVM ioctl experience: you've lived with an interface you couldn't change.
+Walk through section 3.8: who calls it and how often, the object model (usually an fd), control vs. data path, blocking, evolution, security, failure modes, tests. Bring your KVM ioctl experience: you've lived with an interface you couldn't change.
 
 </details>
 
@@ -249,7 +268,7 @@ Walk through section 3.8: who calls it and how often, the object model (usually 
 
 <details><summary>Answer</summary>
 
-One logical change per patch. Each patch builds and works alone, so `git bisect` stays useful. The commit message says why, not only what. Refactoring is separate from behaviour change. Tests are included.
+One logical change per patch. Each patch builds and works alone, so `git bisect` stays useful. The commit message says why, not only what. Refactoring is separate from behaviour change. Tests are included (Chapter 20).
 
 </details>
 
@@ -279,9 +298,9 @@ Use your cross-boundary bug story (section 15.4): the symptom, the misleading fi
 
 ## Group C: posting keywords Group B missed
 
-Storage, networking, high-speed peripherals, thermal, upstreaming and regression statistics.
+Storage, high-speed peripherals, thermal and regression statistics. More networking is in Group E.
 
-### Concepts (any OS)
+### The concept
 
 **27. What must happen before `fsync()` returns on a journaling filesystem?**
 
@@ -316,7 +335,7 @@ The device writes more to flash than the host sent, because it erases whole bloc
 2. Under load, one interrupt per packet would swamp the CPU, so the driver masks the interrupt and **polls** the ring in batches until it's empty, then re-enables it.
 3. Packets of the same flow are merged, pass through IP and TCP, land in the socket's receive queue, and the blocked reader is woken.
 
-**In Linux:** the polling is **NAPI** (run in softirq context with a budget per round), the merging is **GRO**, and the packet object is an `sk_buff` (Q40). It's the same idea as virtio's "disable notifications while polling".
+**In Linux:** the polling is **NAPI** (run in softirq context with a budget per round), the merging is **GRO**, and the packet object is an `sk_buff` (Q40; Chapter 19). It's the same idea as virtio's "disable notifications while polling".
 
 </details>
 
@@ -377,7 +396,7 @@ You don't. Add a new command, or carry a `size` field so the kernel can tell ver
 
 <details><summary>Answer</summary>
 
-Pin what you can (CPU frequency, thermal state, background services), run enough iterations to see the variance, and compare distributions with a confidence interval, not single means. Re-run on a second unit of the same hardware. If the effect is smaller than run-to-run noise, say so rather than bisecting a ghost.
+Pin what you can (CPU frequency, thermal state, background services), run enough iterations to see the variance, and compare distributions with a confidence interval, not single means, on a second unit too. If the effect is smaller than run-to-run noise, say so rather than bisecting a ghost.
 
 </details>
 
@@ -411,21 +430,13 @@ When reads are frequent, short and can simply retry, and writers must never wait
 
 </details>
 
-**39. Where do you put a new feature: a driver, a new subsystem, or user space?**
-
-<details><summary>Answer</summary>
-
-Start from who calls it and from what context, then pick the smallest kernel surface that works: often a thin driver exposing mechanism, with policy in a user-space service. Say how it would evolve and what you'd upstream.
-
-</details>
-
 ### In Linux
 
 **40. What is an `sk_buff`?**
 
 <details><summary>Answer</summary>
 
-The kernel's packet object: metadata plus pointers into a data buffer, with headroom so headers can be pushed and pulled without copying. Clones share the data, so its lifetime and sharing rules matter.
+The kernel's packet object: metadata plus pointers into a data buffer, with headroom so headers can be pushed and pulled without copying. Clones share the data, so its lifetime and sharing rules matter (Chapter 19).
 
 </details>
 
@@ -457,7 +468,7 @@ A `dma-buf` is Linux's way to share one buffer between drivers and processes as 
 
 <details><summary>Answer</summary>
 
-Find maintainers and lists with `scripts/get_maintainer.pl`, run `checkpatch.pl`, write a commit message that explains why, split the series so each patch builds alone, add a cover letter, and send with `git send-email` or `b4`. For v2, list changes below the `---` line and answer every review comment with a change or a reason.
+Find maintainers and lists with `scripts/get_maintainer.pl`, run `checkpatch.pl`, write a commit message that explains why, split the series so each patch builds alone, add a cover letter, and send with `git send-email` or `b4`. For v2, list changes below the `---` line and answer every review comment with a change or a reason (Chapter 20).
 
 </details>
 
@@ -671,5 +682,89 @@ static ssize_t foo_read(struct file *f, char __user *ubuf, size_t len, loff_t *o
 2. `snprintf()` returns the length it *would* have written, which can exceed 64 if `name` is long, so `copy_to_user()` reads past `kbuf` and leaks kernel stack.
 
 **Fix:** `n = scnprintf(...)` (returns bytes actually written), then `return simple_read_from_buffer(ubuf, len, off, kbuf, n);`, which handles the offset, the length and EOF.
+
+</details>
+
+## Group E: networking and kernel workflow
+
+Both postings list networking among the subsystems, and the Kernel role expects upstream-style work. Chapter 19 teaches the network stack and Chapter 20 the kernel development workflow; Q23–Q25, Q29, Q40 and Q44 above belong here too.
+
+### The concept
+
+**48. Walk a sent packet down the stack.**
+
+<details><summary>Answer</summary>
+
+1. `send()` copies the data into the socket's send buffer; if the buffer is full, the caller blocks (or gets `EAGAIN`), which is how backpressure reaches the application.
+2. TCP cuts the stream into segments sized to the path, adds headers, and keeps each segment until it's acknowledged, so it can retransmit.
+3. IP routes it and picks the output interface; a queueing discipline orders and paces packets for that interface.
+4. The driver places the buffer in a transmit ring and rings the device's doorbell; the device DMAs it out.
+5. A transmit-complete interrupt (or a poll) lets the driver free the buffer.
+
+**In Linux:** the queueing discipline is a **qdisc**; large sends travel down the stack as one big buffer and are cut into segments as late as possible, ideally by the NIC (GSO/TSO, generic and TCP segmentation offload). The same `sk_buff` (Q40) carries it from socket to driver (Chapter 19).
+
+</details>
+
+**49. Packets arrive faster than one CPU can process them. How does the OS spread the work?**
+
+<details><summary>Answer</summary>
+
+Hash each packet's flow (addresses and ports) and use the hash to pick a CPU, so one flow always lands on the same CPU (no reordering, warm caches) while different flows spread out. A multi-queue NIC does this in hardware, one receive queue and interrupt per CPU; on a single-queue NIC the OS can do it in software after the interrupt, at the cost of an inter-processor interrupt. Better still, steer the flow to the CPU where the reading thread runs.
+
+**In Linux:** **RSS** (hardware), **RPS** (software), **RFS** (steer to the consuming thread's CPU), and **XPS** for choosing transmit queues ([scaling](https://docs.kernel.org/networking/scaling.html)).
+
+</details>
+
+**50. A device uploads a large file and every other connection's latency jumps to seconds. Why, and what does the OS do?**
+
+<details><summary>Answer</summary>
+
+**Bufferbloat:** queues along the path (the qdisc, the driver's transmit ring, the Wi-Fi firmware) fill with the bulk upload, and every small packet waits behind them. The fix is to keep queues short where you control them and to schedule fairly between flows: limit how many bytes sit in the driver ring, and use a queue manager that keeps per-flow queues and drops or marks when queueing delay grows.
+
+**In Linux:** **BQL** (byte queue limits: caps the bytes queued in the driver ring, so the backlog stays in the qdisc where it can be managed) and the **fq_codel** qdisc (fair queueing plus a delay-based drop policy).
+
+</details>
+
+**51. Where can you filter or redirect packets in the kernel, and what does each point cost?**
+
+<details><summary>Answer</summary>
+
+The earlier the hook, the cheaper the drop and the less context you have. At the driver, before the OS builds its packet object, a drop costs almost nothing but you see raw bytes only. In the IP layer you have parsed headers and connection-tracking state. At the socket you know the owning process.
+
+**In Linux:** **XDP** (an eBPF program in the driver's receive path, run before an `sk_buff` is allocated when the driver supports it natively), tc eBPF, **netfilter**/nftables in the IP layer (firewalling, NAT, connection tracking), and socket filters or cgroup eBPF hooks per socket or per cgroup.
+
+</details>
+
+### In Linux
+
+**52. A kernel update breaks boot on the device. How do you find the commit?**
+
+<details><summary>Answer</summary>
+
+`git bisect` between the last good and first bad versions, with the same config and a scripted pass/fail test (`git bisect run`), so a few thousand commits take about a dozen builds. First confirm the failure reproduces reliably; a flaky test bisects to noise. Skip commits that don't build (`git bisect skip`). Then read the culprit, reproduce on a revert, and report it to the author and list with the bisect log (Chapter 20).
+
+</details>
+
+**53. What are the stable and longterm kernels, and what does a device team ship?**
+
+<details><summary>Answer</summary>
+
+Mainline releases every 9–10 weeks. **Stable** releases backport fixes to a release; a fix must be in mainline first (or have an equivalent there) and is tagged `Cc: stable@vger.kernel.org` ([stable rules](https://docs.kernel.org/process/stable-kernel-rules.html)). About one release a year becomes **longterm** (LTS), with a projected two years of support that industry interest can extend ([kernel.org](https://www.kernel.org/category/releases.html)). A device ships an LTS plus its own patches and rebases on a schedule. Android goes further: one **Generic Kernel Image** per LTS and architecture, built from the Android Common Kernel, with SoC and board code in vendor modules that bind to a stable **KMI** (kernel module interface) so the core kernel can be updated on its own ([GKI](https://source.android.com/docs/core/architecture/kernel/generic-kernel-image)).
+
+</details>
+
+**54. What do `Fixes:`, `Cc: stable` and `Signed-off-by:` tags mean on a patch?**
+
+<details><summary>Answer</summary>
+
+`Fixes: <at least 12 hex digits of the SHA> ("subject")` names the commit that introduced the bug, so maintainers and stable tooling know where to backport. `Cc: stable@vger.kernel.org` in the sign-off area asks for a stable backport; `Fixes:` alone doesn't. `Signed-off-by:` certifies the Developer's Certificate of Origin: you have the right to submit the code ([submitting patches](https://docs.kernel.org/process/submitting-patches.html)).
+
+</details>
+
+**55. Your change makes an old user-space program misbehave, but the new behaviour is "more correct". What happens?**
+
+<details><summary>Answer</summary>
+
+The change is reverted or reworked: the kernel's "no regressions" rule says it doesn't break user space, and behaviour programs rely on is ABI whether or not it was documented ([handling regressions](https://docs.kernel.org/process/handling-regressions.html)). Add the new behaviour behind a new flag, command or file instead (Q34, section 3.4).
 
 </details>

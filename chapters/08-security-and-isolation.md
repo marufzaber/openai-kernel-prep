@@ -4,7 +4,7 @@
 
 ## At a glance
 
-**The concepts (any OS)**
+**The concepts (any OS):**
 
 - **Threat model first.** Name the attacker (malicious content, malicious app, network, physical thief) and assume the process that parses untrusted input *will* be compromised. Then decide what it can reach afterwards.
 - **Least privilege and privilege separation:** split a program so the part touching untrusted data has almost no rights, and the part with rights is small and checks every request. Browsers, phones and well-built VMMs are all designed this way.
@@ -16,7 +16,7 @@
 - **Exploit mitigations each break one step** of an attack: hide where the kernel is, stop the kernel from running or reading user memory, protect return addresses and function pointers.
 - **A process sandbox shares the kernel; a VM doesn't.** One kernel bug escapes every process-level control at once. A VM boundary survives it, which is why the riskiest code runs in a VM.
 
-**In Linux**
+**In Linux:**
 
 - The four questions map to **namespaces** (see), **cgroups** (use), **seccomp** (call), and file modes + **capabilities** + **SELinux** (touch).
 - Root is split into ~40 **capabilities**; `CAP_SYS_ADMIN` is nearly root. A seccomp filter sees only raw syscall numbers and arguments, so it must check the architecture first.
@@ -38,7 +38,9 @@ flowchart LR
 
 ## 8.1 Threat model on a device
 
-**The concept (any OS).** A **threat model** says who the attacker is, what they control, and what they want. Name it before naming any mechanism; the interviewer is listening for that order.
+### The concept
+
+A **threat model** says who the attacker is, what they control, and what they want. Name it before naming any mechanism; the interviewer is listening for that order.
 
 | Attacker | Example on an AI device | Main defences |
 | --- | --- | --- |
@@ -53,13 +55,17 @@ flowchart LR
 
 **The reference monitor.** Classic OS security names three properties for whatever enforces access: it is **always invoked** (no path around it), **tamper-proof** (the thing it guards can't modify it), and **small enough to verify**. For processes, the kernel plays this role. That's the root reason a kernel exploit is game over for every process-level sandbox (8.8).
 
-**In Linux.** There's no single "sandbox" feature. You compose one from independent mechanisms, one per question in Figure 8.1, and each of the next sections covers one of them.
+### In Linux
+
+There's no single "sandbox" feature. You compose one from independent mechanisms, one per question in Figure 8.1, and each of the next sections covers one of them.
 
 **As a VMM engineer:** you already work in this model. The guest is the untrusted input; the VMM's device emulation is the parser. crosvm runs each virtio device in its own sandboxed process, and Firecracker's *jailer* wraps each VMM in namespaces, a cgroup, a chroot and a seccomp filter. This chapter is that toolbox, applied to apps and agents on a device.
 
 ## 8.2 Identity: users, permissions and capabilities
 
-**The concept (any OS).** Access control decides whether a **subject** (a process acting for some identity) may perform an operation on an **object** (a file, device, socket). Picture a matrix: subjects as rows, objects as columns, allowed operations in each cell. Real systems store it one of two ways:
+### The concept
+
+Access control decides whether a **subject** (a process acting for some identity) may perform an operation on an **object** (a file, device, socket). Picture a matrix: subjects as rows, objects as columns, allowed operations in each cell. Real systems store it one of two ways:
 
 - **Access control lists (ACLs)** store a column with each object: "this file may be read by users A and B." The check happens when you open by name.
 - **Capabilities** store a row with each subject: an unforgeable token that names one object and the rights on it. Holding it *is* the permission. An open file handle is a capability: once you hold it, nobody rechecks your identity on each read.
@@ -68,7 +74,7 @@ flowchart LR
 
 Phones use identity in a way desktops don't: **each app gets its own user identity**, so ordinary file permissions already keep apps out of each other's data.
 
-**In Linux.**
+### In Linux
 
 - Every task carries a `struct cred` (a task's security identity: its user and group IDs, capability sets and SELinux label). Every security check reads it.
 - DAC is the classic Unix owner UID, group and `rwx` bits. Android assigns each app its own UID.
@@ -80,14 +86,18 @@ Phones use identity in a way desktops don't: **each app gets its own user identi
 
 ## 8.3 Private views and resource limits: what you see, what you use
 
-**The concept (any OS).** Two separate isolation problems:
+### The concept
+
+Two separate isolation problems:
 
 - **What a process can see.** The OS has global name tables: process IDs, the filesystem tree, network interfaces, hostnames. Give a process its **own private copy of a name table** and it can't even name things outside it, let alone attack them. FreeBSD jails, Solaris zones and Windows silos do this; it's the basis of every container.
 - **What a process can use.** Group processes and give the group **quotas** for memory, CPU, process count and I/O, plus accounting so you know who used what. Without quotas, a runaway task starves the UI or triggers a device-wide out-of-memory kill. Windows calls these job objects.
 
 Neither one restricts *which kernel code* the process can reach; that's 8.4.
 
-**In Linux.** A **namespace** gives a process its own view of one kind of global resource. You create them with `clone()` or `unshare()` using `CLONE_NEW*` flags, and join one with `setns()`.
+### In Linux
+
+A **namespace** gives a process its own view of one kind of global resource. You create them with `clone()` or `unshare()` using `CLONE_NEW*` flags, and join one with `setns()`.
 
 | Namespace | Isolates | Example inside a sandbox |
 | --- | --- | --- |
@@ -102,9 +112,7 @@ Neither one restricts *which kernel code* the process can reach; that's 8.4.
 
 A **cgroup** (control group) is a node in one tree under `/sys/fs/cgroup` (cgroup v2). Every process belongs to exactly one node, and controllers limit what the node's processes consume together:
 
-- `memory.max` (hard cap: reclaim, then OOM-kill inside the group), `memory.high` (soft cap: throttle and reclaim hard), `memory.min`/`memory.low` (protection from reclaim);
-- `cpu.max` (e.g. `50000 100000` = half a CPU), `cpu.weight` (relative share);
-- `pids.max` (fork-bomb limit), `io.max` (I/O bandwidth), `cgroup.freeze` (stop every task in the group).
+`memory.max`/`memory.high` (section 1.9), `cpu.max`/`cpu.weight` (section 6.10), plus `pids.max` (fork-bomb limit), `io.max` (I/O bandwidth) and `cgroup.freeze` (stop every task in the group).
 
 ```mermaid
 flowchart TB
@@ -134,7 +142,9 @@ flowchart TB
 
 ## 8.4 System-call filtering: which kernel entry points exist
 
-**The concept (any OS).** The system-call interface is the kernel's **attack surface**: every call a process can make is kernel code an attacker can feed crafted input. A parser process needs a dozen calls, not hundreds. So the OS lets a process install a **filter** that is checked at every system-call entry and allows, denies or kills based on the call number and its argument values.
+### The concept
+
+The system-call interface is the kernel's **attack surface**: every call a process can make is kernel code an attacker can feed crafted input. A parser process needs a dozen calls, not hundreds. So the OS lets a process install a **filter** that is checked at every system-call entry and allows, denies or kills based on the call number and its argument values.
 
 Two properties of any such filter:
 
@@ -143,7 +153,9 @@ Two properties of any such filter:
 
 Other OSes: OpenBSD's `pledge()` declares coarse groups of allowed calls; macOS and iOS apply sandbox profiles in the kernel; Windows can block a process from the whole graphics system-call table.
 
-**In Linux.** **seccomp-bpf** is the filter. It's a small classic-BPF program the kernel runs at the start of every system call the process makes ([docs](https://docs.kernel.org/userspace-api/seccomp_filter.html)).
+### In Linux
+
+**seccomp-bpf** is the filter. It's a small classic-BPF program the kernel runs at the start of every system call the process makes ([docs](https://docs.kernel.org/userspace-api/seccomp_filter.html)).
 
 - **Input:** `struct seccomp_data` (the filter's only input: syscall number, architecture, instruction pointer and the six raw argument values).
 - **Output: an action**, highest precedence first: kill process, kill thread, trap (`SIGSYS`), return an errno, notify a supervisor, trace, log, allow. If several filters are stacked, the strictest answer wins.
@@ -169,84 +181,36 @@ This demo denies `mkdirat()` with `EPERM`, kills foreign ABIs and x32 calls, and
 File: [`code/c/seccomp_filter.c`](../code/c/seccomp_filter.c)
 
 ```c
-/* seccomp-bpf: make mkdirat() fail with EPERM, allow everything else. */
-#include <errno.h>
-#include <signal.h>
-#include <fcntl.h>
-#include <linux/audit.h>
-#include <linux/filter.h>
-#include <linux/seccomp.h>
-#include <stddef.h>
-#include <stdio.h>
-#include <string.h>
-#include <sys/prctl.h>
-#include <sys/syscall.h>
-#include <sys/wait.h>
-#include <unistd.h>
+struct sock_filter filter[] = {
+	/* 1. Kill on a foreign ABI: syscall numbers differ per arch. */
+	BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+	BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0),
+	BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+	/* 2. Dispatch on the syscall number. */
+	BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+	/* x86-64 only: kill x32 calls (bit 30 set), or nr | 0x40000000 skips the rule below */
+	BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1),
+	BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+	BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_mkdirat, 0, 1),
+	BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+	BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+};
+struct sock_fprog prog = { .len = ARRAY_SIZE(filter), .filter = filter };
 
-#if defined(__x86_64__)
-#define NATIVE_ARCH AUDIT_ARCH_X86_64
-#elif defined(__aarch64__)
-#define NATIVE_ARCH AUDIT_ARCH_AARCH64
-#endif
-
-int main(void)
-{
-	struct sock_filter filter[] = {
-		/* 1. Kill on a foreign ABI: syscall numbers differ per arch. */
-		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, NATIVE_ARCH, 1, 0),
-		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
-		/* 2. Dispatch on the syscall number. */
-		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
-#if defined(__x86_64__)
-		/* x32 calls report AUDIT_ARCH_X86_64 but set bit 30 of nr
-		 * (__X32_SYSCALL_BIT); without this, nr | 0x40000000 skips the deny rule. */
-		BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1),
-		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
-#endif
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_mkdirat, 0, 1),
-		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
-		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-	};
-	struct sock_fprog prog = {
-		.len = sizeof(filter) / sizeof(filter[0]),
-		.filter = filter,
-	};
-
-	/* Required unless the caller has CAP_SYS_ADMIN. */
-	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) { perror("no_new_privs"); return 1; }
-	if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog)) { perror("seccomp"); return 1; }
-
-	if (syscall(SYS_mkdirat, AT_FDCWD, "/tmp/blocked", 0700) < 0)
-		printf("mkdirat: %s\n", strerror(errno));
-	printf("getpid still works: %d\n", (int)getpid() > 0);
-
-#if defined(__x86_64__)
-	/* The x32 alias of mkdirat must not get past the filter. */
-	pid_t pid = fork();
-	if (pid == 0) {
-		syscall(__NR_mkdirat | 0x40000000, AT_FDCWD, "/tmp/blocked", 0700);
-		_exit(0);
-	}
-	int status;
-	waitpid(pid, &status, 0);
-	int killed = WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS;
-	printf("x32 mkdirat: %s\n", killed ? "killed by SIGSYS" : "NOT BLOCKED");
-	return !killed;
-#else
-	return 0;
-#endif
-}
+prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);        /* required unless CAP_SYS_ADMIN */
+syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog);
+/* now: mkdirat() fails with EPERM, getpid() works, x32 mkdirat dies with SIGSYS */
 ```
 
-Output on x86-64: `mkdirat: Operation not permitted`, `getpid still works: 1`, `x32 mkdirat: killed by SIGSYS`. A real sandbox inverts the logic: allow a short list and kill on everything else. In practice you'd write it with **libseccomp**, or as config (`SystemCallFilter=` in systemd, Chapter 18), not raw BPF.
+The full file also builds on arm64 and tests that the x32 alias really dies. A real sandbox inverts the logic: allow a short list and kill on everything else. In practice you'd write it with **libseccomp**, or as config (`SystemCallFilter=` in systemd, Chapter 18), not raw BPF.
 
 **`SECCOMP_RET_USER_NOTIF`** (the "notify a supervisor" action) forwards the call to a supervisor process, which can perform it on the sandbox's behalf; container managers use it to emulate `mount`. If the supervisor reads arguments from the sandbox's memory, it's back in TOCTOU territory: the sandbox can change the memory after the check.
 
 ## 8.5 Mandatory access control
 
-**The concept (any OS).** **Mandatory access control (MAC)** is a policy set by the system that no process can change, even the superuser. It exists because DAC fails in exactly the case you care about: a compromised privileged daemon can do anything its identity can, and the superuser can do everything.
+### The concept
+
+**Mandatory access control (MAC)** is a policy set by the system that no process can change, even the superuser. It exists because DAC fails in exactly the case you care about: a compromised privileged daemon can do anything its identity can, and the superuser can do everything.
 
 The common form is **type enforcement**:
 
@@ -257,7 +221,9 @@ The common form is **type enforcement**:
 
 Other OSes: iOS and macOS confine every app with a kernel sandbox profile; Windows marks processes and objects with **integrity levels** so a low-integrity process (a browser tab) can't write to higher-integrity objects.
 
-**In Linux.** MAC plugs in through **LSMs** (Linux Security Modules): hooks at every security-relevant point in the kernel, such as `security_file_open()` (the LSM hook called when any file is opened), where a module can say no. Android and most consumer devices use **SELinux**:
+### In Linux
+
+MAC plugs in through **LSMs** (Linux Security Modules): hooks at every security-relevant point in the kernel, such as `security_file_open()` (the LSM hook called when any file is opened), where a module can say no. Android and most consumer devices use **SELinux**:
 
 - Labels look like `u:r:untrusted_app:s0:c512,c768`; the part that matters most is the **type** (`untrusted_app`).
 - Domain transitions happen on `exec`: when `init` executes a file labelled `sensord_exec`, the new process enters domain `sensord`.
@@ -289,7 +255,9 @@ Other LSMs you may be asked about: **AppArmor** (path-based profiles, Ubuntu), *
 
 ## 8.6 Verified boot, integrity of the system image, and measured boot
 
-**The concept (any OS).** Every protection above assumes the OS itself is genuine. Boot security establishes that.
+### The concept
+
+Every protection above assumes the OS itself is genuine. Boot security establishes that.
 
 - **Chain of trust.** Each boot stage checks a cryptographic signature on the next before running it. The first stage is a **root of trust**: code in ROM that can't be changed, trusting a public-key hash burned into **one-time-programmable fuses**. If a check fails, the device refuses that image or boots a recovery copy.
 - **Integrity of a large image.** The system image is gigabytes, too big to hash at every boot. Use a **hash tree** (Merkle tree): hash every block, hash the hashes, up to one root hash, and sign only the root. Then check each block lazily, when it's read.
@@ -302,7 +270,9 @@ Other LSMs you may be asked about: **AppArmor** (path-based profiles, Ubuntu), *
 
 **One-line contrast:** verified boot *prevents* running bad code; measured boot *proves* what code ran. Devices use both. iPhones, Android phones and Chromebooks all ship verified boot rooted in ROM.
 
-**In Linux.** **dm-verity** (a device-mapper target that verifies each block of a read-only device against a hash tree) extends the chain past the kernel to every block of the system image ([docs](https://docs.kernel.org/admin-guide/device-mapper/verity.html)):
+### In Linux
+
+**dm-verity** (a device-mapper target that verifies each block of a read-only device against a hash tree) extends the chain past the kernel to every block of the system image ([docs](https://docs.kernel.org/admin-guide/device-mapper/verity.html)):
 
 1. At build time, hash every 4 KB data block (SHA-256, 32 bytes each). Pack 128 hashes into each 4 KB hash block, then hash those, and so on up to one **root hash**.
 2. The root hash is signed as part of the boot image metadata (on Android, in `vbmeta`) and handed to the kernel, which is already trusted.
@@ -320,7 +290,9 @@ Other LSMs you may be asked about: **AppArmor** (path-based profiles, Ubuntu), *
 
 ## 8.7 Exploit mitigations in the kernel
 
-**The concept (any OS).** To pick mitigations, know what a kernel exploit does. Each mitigation breaks one step; none removes the bug.
+### The concept
+
+To pick mitigations, know what a kernel exploit does. Each mitigation breaks one step; none removes the bug.
 
 ```mermaid
 flowchart LR
@@ -345,7 +317,7 @@ The generic ideas, all of which Windows, macOS and Linux kernels use in some for
 - **Control-flow integrity (CFI)** checks every indirect call lands on a function of the expected type.
 - **Shrink the attack surface,** because the cheapest bug to defend against is unreachable code.
 
-**In Linux.**
+### In Linux
 
 | Mitigation | Stops the attacker from... | x86-64 | arm64 |
 | --- | --- | --- | --- |
@@ -362,14 +334,18 @@ The generic ideas, all of which Windows, macOS and Linux kernels use in some for
 - **KASLR** (kernel address space layout randomisation) loads the kernel at a random address each boot. Pair it with `kptr_restrict` (hides kernel addresses in `/proc` and logs) and `dmesg_restrict`.
 - **SMEP/SMAP and PXN/PAN** make the CPU fault if kernel code executes, or reads/writes, user memory. The kernel legitimately touches user memory only inside `copy_from_user()` and `copy_to_user()` (the only sanctioned way to read or write a user pointer; they check the address range and handle faults), which open access briefly and close it again.
 - **kCFI** compares a type hash stored before the target function with the one the caller expects. **PAC** (Arm pointer authentication) signs return addresses with a secret key. **BTI** makes indirect branches fault unless they land on a marked "landing pad" instruction.
+- **What ships on phones (2025–26).** Android's GKI arm64 kernel builds in kCFI (`CONFIG_CFI_CLANG`), the shadow call stack, hardened usercopy, KFENCE and hardware-tag KASAN; pointer authentication is on by default on CPUs that have it. **MTE** is supported from Pixel 8 (Tensor G3) on, but off by default: a developer option, and turned on by Android 16's opt-in **Advanced Protection** mode. Apple went further: on iPhone 17 / A19, **Memory Integrity Enforcement** runs Enhanced MTE in synchronous mode, always on, for the kernel and over 70 user-space processes, together with type-segregated allocators ([Apple](https://security.apple.com/blog/memory-integrity-enforcement/)). The trade-off to state: synchronous tag checks catch the bad access at the faulting instruction (exploit-proof) but cost more; asynchronous mode is cheaper but reports later, which is fine for finding bugs and weaker against exploits.
 - **Hardened usercopy** makes `copy_*_user` check that the kernel buffer lies entirely inside one heap object (or the current stack frame), turning a wrong length into a clean failure instead of an overflow or leak.
-- **Attack-surface knobs:** build out unused drivers and filesystems, don't ship debugfs, disable unprivileged BPF and unprivileged `userfaultfd`, restrict user namespaces, require signed modules, and enable lockdown.
+- **Attack-surface knobs:** build out unused drivers and filesystems, don't ship debugfs, disable unprivileged BPF and unprivileged `userfaultfd`, restrict user namespaces and io_uring (section 3.5), require signed modules, and enable lockdown.
+- **`mseal()`** (6.10) lets a process seal a mapping so it can't later be unmapped, remapped or have its protections changed, which stops an attacker from making read-only code or data writable. It was added by Google with Chrome's JIT in mind. Nice to know.
 
 **Interview angle:** "KASLR is on; are we safe?" No: one info leak defeats it. It raises the cost of exploitation; it doesn't remove bugs. Defence in depth means attack-surface reduction, memory-safety tooling (KASAN, fuzzing, Rust for new drivers, Chapter 10) and a sandbox that limits the damage.
 
 ## 8.8 Designing a sandbox for an app or an untrusted agent workload
 
-**The concept (any OS).** Prompt: "An on-device agent downloads and runs code (a script, a tool, a plugin). Sandbox it." Layer controls so each covers a different failure, then route everything sensitive through a broker:
+### The concept
+
+Prompt: "An on-device agent downloads and runs code (a script, a tool, a plugin). Sandbox it." Layer controls so each covers a different failure, then route everything sensitive through a broker:
 
 1. **Identity.** A fresh identity and its own MAC domain per sandbox instance, so both DAC and MAC separate it from apps and from other sandboxes.
 2. **View.** A private view of files, processes and network: read-only system files, private scratch space, no network by default.
@@ -404,7 +380,9 @@ flowchart LR
 | Start time | Milliseconds | Longer; depends on guest boot |
 | Survives a kernel exploit | No | Yes |
 
-**In Linux.** The six steps become:
+### In Linux
+
+The six steps become:
 
 1. A fresh UID and SELinux domain.
 2. New mount, PID, network and IPC namespaces; a private tmpfs.
@@ -451,3 +429,5 @@ You've seen fds-as-capabilities in KVM: the VM and vCPU file descriptors *are* t
     <details><summary>Answer</summary>A container shares the kernel, so one kernel bug escapes it. A VM's boundary is the hypervisor and a few virtual devices, and survives a kernel exploit, at the cost of memory and start time.</details>
 16. How does a broker know who's calling?
     <details><summary>Answer</summary>From kernel-supplied credentials (`SO_PEERCRED`/`SO_PEERPIDFD`, Binder's caller UID and SELinux context), never from the message.</details>
+17. Memory tagging in synchronous vs asynchronous mode: which would you ship, and where?
+    <details><summary>Answer</summary>Synchronous faults on the exact bad access, so a tag mismatch can't be exploited, at a performance cost; asynchronous reports the mismatch later (e.g. at the next kernel entry), which is cheap and good for finding bugs in the field but leaves a window for an exploit. Apple ships synchronous EMTE always-on for the kernel and key processes on A19; Android leaves MTE opt-in (developer option, Advanced Protection).</details>

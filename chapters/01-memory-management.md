@@ -15,7 +15,7 @@
 - **Minor fault** = fixed without I/O (microseconds). **Major fault** = waits for storage (milliseconds). A major fault on a UI thread is a dropped frame.
 - **Page replacement:** when RAM runs low, the OS evicts the pages least likely to be used again (approximate LRU from the hardware "accessed" bit). Clean file pages are just dropped; anonymous pages need swap, which on phones is **compressed RAM**. When nothing more can be freed, something gets killed.
 - **Measure stall time, not free memory.** Phones watch memory pressure and kill background apps by priority from user space (Android's lmkd, iOS's Jetsam) long before the last-resort kernel killer.
-- **Huge pages** (2 MB) cut TLB misses but cost compaction and waste memory. **Pinned pages** (for DMA) can never move or be reclaimed.
+- **Bigger mapping units** cut TLB misses and faults: 2 MB huge pages (but compaction stalls and bloat), and on phones the middle ground: 16 KB base pages (Android 15+) and 64 KB chunks. **Pinned pages** (for DMA) can never move or be reclaimed.
 - **User-space paging:** an OS can let a user thread supply pages on fault. That's how lazy loading (VM snapshot restore) and Android's compacting garbage collector work.
 
 **In Linux:** a region is a **VMA**; every fault goes through `handle_mm_fault()`; reclaim is driven by watermarks (kswapd in the background, direct reclaim when it falls behind); eviction uses MGLRU; swap is **zram**; pressure is **PSI**; groups are limited with cgroup `memory.high`/`memory.max`; user-space paging is **userfaultfd**.
@@ -96,7 +96,8 @@ Variations:
 ### In Linux
 
 - Linux names the levels PGD → P4D → PUD → PMD → PTE. With 4 levels, the **P4D** level is "folded" away at build time.
-- On arm64 the page size is a kernel build option. Android added 16 KB-page support in Android 15.
+- On arm64 the page size is a kernel build option, so one kernel binary has one page size.
+- **16 KB pages on Android (likely interview topic).** Android 15 made the platform page-size-agnostic, so a device can ship a 16 KB-page arm64 kernel. Since 1 Nov 2025, Google Play requires new apps and updates targeting Android 15+ to support 16 KB pages: native `.so` files must have their ELF segments aligned to 16 KB (`-Wl,-z,max-page-size=16384`), and code must not hard-code 4096. Google reports about 3% faster app launch on average (up to 30%), ~4.5% lower launch power and ~8% faster boot, paid for with somewhat more memory ([Android blog](https://android-developers.googleblog.com/2025/05/prepare-play-apps-for-devices-with-16kb-page-size.html)). Say why: fewer faults, fewer TLB misses, smaller page tables, cheaper per-page bookkeeping.
 
 ## 1.4 The page-table walk
 
@@ -119,7 +120,7 @@ If any entry along the way is "not present", the walk stops and the CPU raises a
 
 **What's in an entry.** The next table's physical address, plus flags: present, writable, user-accessible, accessed, dirty, no-execute. The CPU sets **accessed** when the page is used and **dirty** when it's written. Reclaim reads the accessed bits to find cold pages, and the dirty bit to know which file pages must be written back before they can be dropped.
 
-### In Linux (and the two architectures)
+### In Linux
 
 | | x86-64 | arm64 |
 | --- | --- | --- |
@@ -162,7 +163,6 @@ Interview angle: shootdowns are why unmapping memory in a big multithreaded proc
 ### In Linux
 
 - Linux tracks which CPUs have run each address space (`mm_cpumask()`) and only interrupts those.
-- Nice to know: Linux keeps only a few PCIDs live per CPU and recycles them; arm64 uses generation-based ASID rollover.
 - **The VMM bridge:** KVM's **MMU notifiers** are a shootdown for EPT/stage-2. When the host changes a page-table entry behind guest RAM (reclaim, moving a page, merging into a huge page), the notifier tells KVM to zap the matching guest mapping, so the guest can't keep using a stale frame.
 
 ## 1.6 Page faults
@@ -311,12 +311,12 @@ Knobs ([vm sysctls](https://docs.kernel.org/admin-guide/sysctl/vm.html)):
 #### Choosing what to evict: LRU and MGLRU
 
 - **Classic LRU:** two lists per type (anonymous, file): **active** and **inactive**. Pages start inactive; a page seen accessed again is promoted to active. Reclaim evicts from the tail of inactive. It's the clock idea with two hands.
-- **MGLRU** (multi-gen LRU, Linux 6.1) replaces the two lists with several numbered **generations**. Aging walks page tables in batches to clear accessed bits (cheaper than checking page by page), and eviction takes the oldest generation. `lru_gen/min_ttl_ms` protects the working set of the last N ms; if it can't, it calls the OOM killer, trading a kill for a frozen UI ([docs](https://docs.kernel.org/admin-guide/mm/multigen_lru.html)).
+- **MGLRU** (multi-gen LRU, Linux 6.1) replaces the two lists with several numbered **generations**. Aging walks page tables in batches to clear accessed bits (cheaper than checking page by page), and eviction takes the oldest generation. `lru_gen/min_ttl_ms` protects the working set of the last N ms; if it can't, it calls the OOM killer, trading a kill for a frozen UI ([docs](https://docs.kernel.org/admin-guide/mm/multigen_lru.html)). Android's GKI kernels build it in and switch it on by default (`CONFIG_LRU_GEN_ENABLED=y`).
 - **Shrinkers** are the callbacks kernel caches (dentries, inodes) register so reclaim can ask them to free objects.
 
 #### zram
 
-**zram** is a compressed block device in RAM, used as swap. Swapping out a page compresses it into RAM (the docs assume roughly 2:1), so you trade CPU time for memory, with no flash wear and no slow I/O ([docs](https://docs.kernel.org/admin-guide/blockdev/zram.html)). Every Android phone uses it.
+**zram** is a compressed block device in RAM, used as swap. Swapping out a page compresses it into RAM (the docs assume roughly 2:1), so you trade CPU time for memory, with no flash wear and no slow I/O ([docs](https://docs.kernel.org/admin-guide/blockdev/zram.html)). It is Android's standard swap.
 
 #### PSI: measuring the pain
 
@@ -330,34 +330,14 @@ Read `/proc/pressure/memory`, or register a trigger and `poll()` it ([docs](http
 File: [`code/c/psi_monitor.c`](../code/c/psi_monitor.c)
 
 ```c
-/* PSI trigger: wake when memory stalls exceed 150 ms in any 1 s window. */
-#include <fcntl.h>
-#include <poll.h>
-#include <stdio.h>
-#include <string.h>
-#include <unistd.h>
-
-int main(void)
-{
-	const char trig[] = "some 150000 1000000";      /* stall us, window us */
-	struct pollfd pfd;
-
-	pfd.fd = open("/proc/pressure/memory", O_RDWR | O_NONBLOCK);
-	if (pfd.fd < 0) { perror("open"); return 1; }
-	pfd.events = POLLPRI;
-
-	if (write(pfd.fd, trig, strlen(trig) + 1) < 0) { perror("write"); return 1; }
-
-	for (;;) {
-		int n = poll(&pfd, 1, 2000);
-
-		if (n < 0) { perror("poll"); return 1; }
-		if (n == 0) { puts("no pressure in 2 s"); break; }
-		if (pfd.revents & POLLERR) { puts("event source gone"); break; }
-		if (pfd.revents & POLLPRI)
-			puts("memory pressure: pick a victim or shed load");
-	}
-	return 0;
+/* Core of the trigger: register once, then poll() for POLLPRI. */
+const char trig[] = "some 150000 1000000";   /* 150 ms stall in any 1 s window */
+struct pollfd pfd = { .fd = open("/proc/pressure/memory", O_RDWR | O_NONBLOCK),
+                      .events = POLLPRI };
+write(pfd.fd, trig, strlen(trig) + 1);
+while (poll(&pfd, 1, -1) > 0) {
+	if (pfd.revents & POLLERR) break;                /* event source gone */
+	if (pfd.revents & POLLPRI) shed_load_or_kill();  /* pressure! */
 }
 ```
 
@@ -408,7 +388,13 @@ Two styles: **explicit** (the program asks for huge pages from a reserved pool) 
 - **hugetlbfs** is the explicit, pre-reserved pool.
 - **THP** (transparent huge pages) uses huge pages for anonymous and shmem memory automatically. Modes are `always`, `madvise` (only regions marked with `madvise(MADV_HUGEPAGE)`) and `never`. `khugepaged` merges small pages into huge ones in the background ([docs](https://docs.kernel.org/admin-guide/mm/transhuge.html)).
 - PMD size depends on the base page: 2 MB with 4 KB, 32 MB with 16 KB, 512 MB with 64 KB.
-- **mTHP** (multi-size THP, 6.8) allocates in-between sizes like 16–64 KB, still mapped with PTEs. It cuts fault counts; on arm64 the contiguous-PTE hint lets one TLB entry cover the whole run.
+- **mTHP** (multi-size THP, anonymous memory since 6.8) allocates in-between sizes from 16 KB up, still mapped with ordinary PTEs. Each size is switched on separately in `/sys/kernel/mm/transparent_hugepage/hugepages-<size>kB/enabled`. A 64 KB folio is far easier to find than 2 MB and wastes less, yet cuts faults on dense memory by 16× ([LWN](https://lwn.net/Articles/954094/)).
+- **arm64 contiguous PTEs (6.9):** when 16 aligned 4 KB PTEs map one physically contiguous 64 KB run, the kernel sets the arm64 **contiguous bit** and the TLB can cache the run as one entry ([LWN](https://lwn.net/Articles/955575/)). mTHP + contiguous PTEs is the "huge pages for phones" story: most of the TLB win, at a size compaction can actually deliver.
+![Figure 1.10: the same 64 KB mapped with 4 KB pages, 16 KB pages, and a 64 KB mTHP folio with the contiguous bit](../figures/fig-1-10-mapping-sizes.svg)
+
+*Figure 1.10. Bigger mapping units cut faults and TLB entries. The 64 KB mTHP case keeps 4 KB PTEs (so it works with 4 KB-page apps) yet costs one fault and one TLB entry.*
+
+- **Large folios in the page cache:** file systems can cache files in multi-page folios too, so file mappings (e.g. model weights) get the same benefit. Nice to know.
 
 **The VMM bridge.** Backing guest RAM with huge pages shortens the 2D walk (Section 1.4), and it only pays off when both levels use them: a 2 MB guest page on top of 4 KB host pages still needs 4 KB TLB entries.
 
@@ -435,7 +421,7 @@ Normally the kernel decides what goes into a page on a fault: zeroes, file data,
 The idea is old: Mach's **external pagers** let a user-space server supply pages for a memory object. It's useful whenever the data for a page isn't in any file the kernel knows how to read:
 
 - **Lazy loading.** Start a program or VM before its memory is loaded; fetch each page on first touch. Firecracker uses this to restore a microVM from a snapshot in milliseconds, then pages guest RAM in on demand ([docs](https://github.com/firecracker-microvm/firecracker/blob/main/docs/snapshotting/handling-page-faults-on-snapshot-resume.md)).
-- **Garbage collection.** Android's ART runtime uses it in its concurrent mark-compact GC. While the heap is being compacted, an app thread that touches a page not yet compacted faults; the page is compacted on demand and installed. That replaces a read barrier (an extra check on every object load) with a fault on each page's first touch.
+- **Garbage collection.** Android's ART runtime uses it in its concurrent mark-compact GC (shipped through the updatable ART module since the Android 13 era, on kernels with userfaultfd). While the heap is being compacted, an app thread that touches a page not yet compacted faults; the page is compacted on demand and installed. That replaces a read barrier (an extra check on every object load) with a fault on each page's first touch.
 - **Live snapshots.** Write-protect a range; each first write to a page traps, so the handler can copy the page's old contents before letting the write proceed.
 
 ```mermaid
@@ -471,98 +457,43 @@ The demo: each first touch of a registered page blocks until the handler thread 
 File: [`code/c/uffd_demo.c`](../code/c/uffd_demo.c)
 
 ```c
-/* userfaultfd demo: resolve missing-page faults from user space. */
-#define _GNU_SOURCE
-#include <fcntl.h>
-#include <linux/userfaultfd.h>
-#include <poll.h>
-#include <pthread.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <sys/syscall.h>
-#include <unistd.h>
+/* Setup (main thread): create the fd, handshake, register a range. */
+int uffd = syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK);
+struct uffdio_api api = { .api = UFFD_API };
+ioctl(uffd, UFFDIO_API, &api);
+char *area = mmap(NULL, n * psz, PROT_READ | PROT_WRITE,
+		  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+struct uffdio_register reg = {
+	.range = { .start = (unsigned long)area, .len = n * psz },
+	.mode  = UFFDIO_REGISTER_MODE_MISSING,
+};
+ioctl(uffd, UFFDIO_REGISTER, &reg);
+/* ...start the handler thread, then touch area[i * psz]: each first touch blocks. */
 
-static long page_size;
-
-static void *fault_handler(void *arg)
-{
-	int uffd = (int)(long)arg;
-	char *src = mmap(NULL, page_size, PROT_READ | PROT_WRITE,
-			 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	int served = 0;
-
-	for (;;) {
-		struct pollfd pfd = { .fd = uffd, .events = POLLIN };
-		struct uffd_msg msg;
-
-		if (poll(&pfd, 1, -1) < 0)
-			break;
-		if (read(uffd, &msg, sizeof(msg)) != sizeof(msg))
-			continue;
-		if (msg.event != UFFD_EVENT_PAGEFAULT)
-			continue;
-
-		/* "Fetch" the page. A lazy loader reads it from a snapshot file here. */
-		memset(src, 'A' + served++, page_size);
-
-		struct uffdio_copy copy = {
-			.dst = msg.arg.pagefault.address & ~(page_size - 1),
-			.src = (unsigned long)src,
-			.len = page_size,
-		};
-		/* Atomically installs the page and wakes the faulting thread. */
-		if (ioctl(uffd, UFFDIO_COPY, &copy) < 0)
-			perror("UFFDIO_COPY");
-	}
-	return NULL;
-}
-
-int main(void)
-{
-	const int npages = 4;
-	pthread_t thr;
-
-	page_size = sysconf(_SC_PAGESIZE);
-
-	int uffd = syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK);
-	if (uffd < 0) { perror("userfaultfd"); return 1; }
-
-	struct uffdio_api api = { .api = UFFD_API };
-	if (ioctl(uffd, UFFDIO_API, &api) < 0) { perror("UFFDIO_API"); return 1; }
-
-	char *area = mmap(NULL, npages * page_size, PROT_READ | PROT_WRITE,
-			  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-
-	struct uffdio_register reg = {
-		.range = { .start = (unsigned long)area, .len = npages * page_size },
-		.mode = UFFDIO_REGISTER_MODE_MISSING,
-	};
-	if (ioctl(uffd, UFFDIO_REGISTER, &reg) < 0) { perror("REGISTER"); return 1; }
-
-	pthread_create(&thr, NULL, fault_handler, (void *)(long)uffd);
-
-	for (int i = 0; i < npages; i++)        /* each first touch faults */
-		printf("page %d starts with '%c'\n", i, area[i * page_size]);
-	return 0;
-}
+/* Handler thread: one loop iteration per fault. */
+struct uffd_msg msg;
+poll(&(struct pollfd){ .fd = uffd, .events = POLLIN }, 1, -1);
+read(uffd, &msg, sizeof(msg));                 /* msg.event == UFFD_EVENT_PAGEFAULT */
+fill_page_from_snapshot(src, msg.arg.pagefault.address);
+struct uffdio_copy copy = {
+	.dst = msg.arg.pagefault.address & ~(psz - 1),
+	.src = (unsigned long)src,
+	.len = psz,
+};
+ioctl(uffd, UFFDIO_COPY, &copy);               /* install page + wake the faulter */
 ```
 
-Output: `page 0 starts with 'A'` through `page 3 starts with 'D'`.
+The full program fills page *i* with the letter 'A' + *i* and prints `page 0 starts with 'A'` through `page 3 starts with 'D'`.
 
-- **Who handles the fault.** Usually a separate handler thread, as above. With the `UFFD_FEATURE_SIGBUS` option the faulting thread gets a SIGBUS instead and resolves the fault itself; ART's GC can use either.
+- **Who handles the fault.** Usually a separate handler thread, as above. With the `UFFD_FEATURE_SIGBUS` option the faulting thread gets a SIGBUS instead and resolves the fault itself.
 - **If the handler dies, the faulting threads hang.** A lazy-loading VMM must treat its fault handler as critical: a crashed handler leaves vCPUs stuck in the kernel.
 - **Security:** with the default `vm.unprivileged_userfaultfd=0`, an unprivileged process can only catch faults taken in user mode. Catching kernel-mode faults needs `CAP_SYS_PTRACE`, because stalling the kernel mid-`copy_from_user()` widens race windows for exploits.
 
 ## 1.13 What changes on a consumer device
 
-- **Swap is compressed RAM** (zram on Android, the memory compressor on iOS). There's no disk to swap to, and flash wear rules out flash swap.
-- **User space kills first.** A pressure-driven killer like lmkd ends background apps by priority; the kernel OOM killer is the last resort.
-- **The goal is latency, not throughput:** no dropped frames, fast app resume, battery life. Direct reclaim and major faults on the UI thread are the enemies.
-- **Big contiguous buffers** (camera, display, codecs) come from a boot-time reservation (CMA); mTHP cuts fault and TLB overhead.
-- **The biggest tenant is often model weights.** Map them read-only from flash (`mmap()` of the file): clean file pages can be dropped under pressure and re-read later, with no swap needed.
+- **Latency, not throughput, is the goal.** Direct reclaim and major faults on the UI thread are dropped frames; the device budget is RAM and battery, not throughput.
+- **Bigger mapping units:** 16 KB base pages (Section 1.3) and mTHP with contiguous PTEs (Section 1.10) instead of 2 MB THP.
+- **The biggest tenant is often model weights.** Map them read-only from flash (`mmap()` of the file): clean file pages can be dropped under pressure and re-read later, with no swap. Compressed swap (zram), pressure-driven user-space killing and CMA cover the rest (Sections 1.7–1.8).
 
 How to talk about this as a VMM engineer: "Guest RAM is just a big anonymous mapping to the host. EPT/stage-2 faults land in the same `handle_mm_fault()` as any process fault, huge pages shorten the two-level walk, passthrough pins pages, and userfaultfd lets the VMM supply pages lazily, e.g. on snapshot restore. On a device the same machinery is tuned for latency: compressed swap, pressure signals and a user-space killer."
 
@@ -604,3 +535,5 @@ How to talk about this as a VMM engineer: "Guest RAM is just a big anonymous map
     <details><summary>Answer</summary>The device uses the physical address directly, so the page must not move or be evicted. CMA must be able to move its borrowed pages out to hand out contiguous ranges, so the kernel moves the page out of CMA before a FOLL_LONGTERM pin.</details>
 18. Give two non-obvious uses of userfaultfd, and what happens if the handler thread crashes.
     <details><summary>Answer</summary>Lazy loading, e.g. restoring a VM snapshot and paging guest RAM in on first touch (Firecracker); Android ART's concurrent compacting GC, which compacts a page on first touch instead of using a read barrier; live snapshots with write-protect mode. If the handler dies, threads faulting on registered pages hang in the kernel.</details>
+19. Why move a phone to 16 KB pages or 64 KB mTHP instead of 2 MB THP, and what breaks with 16 KB pages?
+    <details><summary>Answer</summary>Each fault, TLB entry and page-table entry covers 4–16× more memory, so launches and boot get faster, while 16–64 KB runs are still easy to find without heavy compaction and waste far less than 2 MB. What breaks: native code that hard-codes 4096 or ships ELF segments aligned to 4 KB; memory use also rises a little from partly used pages.</details>

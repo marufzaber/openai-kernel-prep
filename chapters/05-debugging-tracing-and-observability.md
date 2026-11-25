@@ -84,7 +84,7 @@ A **trace event** is a record (timestamp, CPU, task, a few fields) written when 
 3. A **kretprobe** also swaps the function's return address for a trampoline, so you get a second callback with the return value.
 4. A **uprobe** does the same in a user binary: the kernel puts a breakpoint into that process's copy of the code page.
 
-Each hit costs a CPU exception, far more than a tracepoint, and the probed function may be renamed or inlined in the next kernel, so kprobe scripts are build-specific. **fentry/fexit** probes are the faster modern alternative for eBPF: every kernel function starts with a few patchable no-op bytes (that's also how ftrace's function tracer works), and the kernel patches in a direct call instead of a breakpoint.
+Each hit costs a CPU exception (x86 can often optimize a kprobe into a jump), far more than a tracepoint, and the probed function may be renamed or inlined in the next kernel, so kprobe scripts are build-specific. **fentry/fexit** probes are the faster modern alternative for eBPF: every kernel function starts with a few patchable no-op bytes (that's also how ftrace's function tracer works), and the kernel patches in a direct call instead of a breakpoint.
 
 **Interview angle:** "Tracepoint or kprobe?" Tracepoint when one exists: cheaper, stable, has meaningful fields. kprobe when you need an arbitrary function or a local detail, accepting that it breaks across versions.
 
@@ -129,7 +129,7 @@ cat trace
 echo nop > current_tracer
 ```
 
-`handle_mm_fault()` (the architecture-independent page-fault handler every CPU's fault code calls) is a good first target: it's what runs when a vCPU thread touches guest RAM that isn't mapped yet.
+`handle_mm_fault()` (the generic page-fault handler, Chapter 1) is a good first target: it runs when a vCPU thread touches guest RAM that isn't mapped yet.
 
 - **Reading latency output:** the flag column shows `d` (interrupts disabled), `N` (reschedule needed), `h`/`s` (in hard/soft interrupt), then the preempt-disable depth.
 - **App events on the same timeline:** user space can write a string to `/sys/kernel/tracing/trace_marker`. Android's systrace/Perfetto annotations are built on this.
@@ -149,8 +149,8 @@ Every modern CPU has a **performance monitoring unit (PMU)**: a handful of hardw
 
 **perf** is built on one system call, `perf_event_open()` (opens a counter for a hardware or software event and returns a file descriptor).
 
-- **Counting mode.** The kernel programs a counter, lets it run, and `perf stat` reads the total. Almost zero overhead. Answers "*what kind* of slow?": low instructions per cycle points at memory stalls; high `page-faults` points at memory setup.
-- **Sampling mode.** The counter is set to overflow every N events (or at a target rate like 99 Hz). Each overflow raises an interrupt; the kernel records the instruction pointer and call stack into a per-CPU ring buffer that `perf record` reads through `mmap` and writes to `perf.data`. Answers "*where* is the CPU time?".
+- **`perf stat`** counts. Low instructions per cycle points at memory stalls; high `page-faults` at memory setup.
+- **`perf record`** samples: each counter overflow (or a 99 Hz timer) records the instruction pointer and call stack into a per-CPU ring buffer that perf reads through `mmap` into `perf.data`.
 
 ```sh
 # What kind of slow? Counters only.
@@ -182,7 +182,7 @@ Copying every event to user space is expensive when you only want a histogram. T
 
 ### In Linux
 
-**eBPF** lets you load a small program into the running kernel and attach it to a hook: a tracepoint, kprobe, fentry, uprobe, perf event, network hook or security hook. Instead of copying every event to user space, the program filters and aggregates in place, so only a summary (a histogram, a count per stack) crosses the boundary.
+**eBPF** programs attach to a tracepoint, kprobe, fentry, uprobe, perf event, network hook or security hook. Android loads eBPF programs at boot and uses them in production: `netd` filters sockets and collects per-app network statistics, `time_in_state` tracks time per CPU frequency for power estimates, and `gpu_mem` tracks GPU memory per process ([AOSP](https://source.android.com/docs/core/architecture/kernel/bpf)).
 
 ```mermaid
 sequenceDiagram
@@ -253,7 +253,7 @@ When a user process faults, the kernel kills it and can write a core dump. When 
 
 ### In Linux
 
-An **oops** is the kernel's report that it hit a fault or bug it can't handle in kernel code. The faulting task is killed; the kernel may keep running in a damaged state, which is why devices set `panic_on_oops=1` (turn any oops into a panic and reboot, so a corrupted kernel doesn't limp on). Here is a realistic arm64 oops from a driver's `ioctl` handler, annotated.
+An **oops** is the kernel's report that it hit a fault or bug it can't handle in kernel code. The faulting task is killed; the kernel may keep running in a damaged state, which is why devices set `panic_on_oops=1` (turn any oops into a panic and reboot, so a corrupted kernel doesn't limp on). Here is an arm64 oops from a driver's `ioctl` handler, in the format a 6.6 kernel prints (newer kernels add a `UID:` field to the `CPU:` line), annotated.
 
 ```text
 Unable to handle kernel NULL pointer dereference at virtual address 0000000000000010  ①
@@ -266,6 +266,7 @@ Mem abort info:
 Data abort info:
   ISV = 0, ISS = 0x00000004, ISS2 = 0x00000000
   CM = 0, WnR = 0, TnD = 0, TagAccess = 0                   ③
+  GCS = 0, Overlay = 0, DirtyBit = 0, Xs = 0
 user pgtable: 4k pages, 48-bit VAs, pgdp=0000000082b51000
 [0000000000000010] pgd=0000000000000000, p4d=0000000000000000
 Internal error: Oops: 0000000096000004 [#1] PREEMPT SMP      ④
@@ -394,17 +395,8 @@ These are kernel build options that make bugs fail loudly and early. Run them in
    freed 64-byte region [ffff0000c51a3e00, ffff0000c51a3e40)
   ```
 
-- **Arm MTE** (memory tagging) stores a 4-bit tag per 16 bytes of memory and a matching tag in the pointer's top bits; a mismatch faults. On a device, that turns silent heap corruption into a crash report from the field.
-- **KCSAN** watches random memory accesses for a short window and reports if another CPU touches the same location concurrently without a lock or marking. `READ_ONCE()` (a load the compiler must perform exactly once, and that tells KCSAN the race is intended) marks deliberate lockless reads.
-- **lockdep** records the order in which every class of lock is ever taken. If it once saw A then B, and now sees B then A, it reports a *possible* deadlock immediately, even though the timing never deadlocked:
-
-  ```text
-  WARNING: possible circular locking dependency detected
-  sensord/612 is trying to acquire lock: (&dev->cfg_lock) at: sensor_ioctl+0x40/0x120
-  but task is already holding lock:      (&dev->buf_lock) at: sensor_ioctl+0x2c/0x120
-  which lock already depends on the new lock.
-  ```
-
+- **Arm MTE** (memory tagging) stores a 4-bit tag per 16 bytes of memory and a matching tag in the pointer's top bits; a mismatch faults. On a device, that turns silent heap corruption into a crash report from the field (Chapter 8 covers MTE as a security feature).
+- **KCSAN** and **lockdep** are covered in section 2.11. A lockdep report starts `WARNING: possible circular locking dependency detected` and names both locks and where each was taken.
 - **kmemleak** periodically scans memory for pointers to each allocation, like a garbage collector; objects nothing points to are reported: `echo scan > /sys/kernel/debug/kmemleak; cat /sys/kernel/debug/kmemleak`.
 
 **Hang detectors** ([docs](https://docs.kernel.org/admin-guide/lockup-watchdogs.html)). Each catches a different "stuck":
@@ -435,18 +427,7 @@ You can't attach a debugger to a customer's device, so observability is designed
 
 - **pstore/ramoops.** A region of RAM is reserved (in the device tree) and never cleared on a warm reboot. On a panic or oops, the kernel writes the tail of its log there; after reboot, the records appear as files in `/sys/fs/pstore/` (`dmesg-ramoops-0`, `console-ramoops-0`, and `pmsg-ramoops-0` for user-space messages). Enable ECC on the region because a watchdog reset can corrupt part of it ([docs](https://docs.kernel.org/admin-guide/ramoops.html)).
 
-  ```dts
-  reserved-memory {
-      ramoops@8f000000 {
-          compatible = "ramoops";
-          reg = <0x0 0x8f000000 0x0 0x100000>;   /* 1 MB */
-          record-size = <0x20000>;              /* per oops/panic record */
-          console-size = <0x20000>;
-          pmsg-size = <0x20000>;
-          ecc-size = <16>;
-      };
-  };
-  ```
+  On a device it's a `ramoops` node under `reserved-memory` in the device tree, with `record-size`, `console-size`, `pmsg-size` and `ecc-size` properties.
 
 - **Panic policy.** `panic_on_oops=1` and `kernel.panic=5` (reboot 5 s after a panic): a crashed kernel reboots quickly, and pstore holds the evidence.
 - **Flight recorder:** an ftrace instance or a Perfetto ring buffer of `sched` and power events, always on.
@@ -476,21 +457,19 @@ You can't attach a debugger to a customer's device, so observability is designed
    <details><summary>Answer</summary>A tracepoint is compiled in, near-free when off, and stable across versions. A kprobe is a run-time breakpoint on almost any instruction: flexible, costs a trap per hit, and breaks when functions change or are inlined.</details>
 6. What makes eBPF safe enough to run on a production device?
    <details><summary>Answer</summary>The verifier proves before loading that the program terminates, stays in bounds, reads nothing uninitialised and calls only allowed helpers; then it's JIT-compiled.</details>
-7. Why does the ftrace buffer overwrite old data by default, and why is that useful?
-   <details><summary>Answer</summary>It's a per-CPU ring; overwrite mode keeps the most recent window forever, so you can leave it running and stop it right after the problem, like a flight recorder.</details>
-8. An oops says "NULL pointer dereference at virtual address 0000000000000018". What do you look for?
+7. An oops says "NULL pointer dereference at virtual address 0000000000000018". What do you look for?
    <details><summary>Answer</summary>A NULL struct pointer whose field at offset 0x18 (24 bytes) was accessed, at the function in `pc`. Use `faddr2line` for the line.</details>
-9. You see `[#3]` and Taint `W`. Where do you start?
+8. You see `[#3]` and Taint `W`. Where do you start?
    <details><summary>Answer</summary>Scroll up to oops `[#1]`, and to the earlier `WARN` that set `W`; later oopses are usually consequences.</details>
-10. How do you find a 5 ms interrupts-off section?
-    <details><summary>Answer</summary>The `irqsoff` ftrace tracer records the longest one with its backtrace (`tracing_max_latency`).</details>
-11. Which memory-error detectors can ship on a device, and which are test-only?
+9. How do you find a 5 ms interrupts-off section?
+   <details><summary>Answer</summary>The `irqsoff` ftrace tracer records the longest one with its backtrace (`tracing_max_latency`).</details>
+10. Which memory-error detectors can ship on a device, and which are test-only?
     <details><summary>Answer</summary>Ship: KFENCE, hardware-tag KASAN (Arm MTE). Test only: generic KASAN, KCSAN, lockdep, kmemleak.</details>
-12. lockdep reports a deadlock that never actually happened. Is it a false positive?
+11. lockdep reports a deadlock that never actually happened. Is it a false positive?
     <details><summary>Answer</summary>Usually not: it saw two code paths take the same lock classes in opposite orders. Given the right timing they deadlock; fix the ordering.</details>
-13. Soft lockup vs hung task?
+12. Soft lockup vs hung task?
     <details><summary>Answer</summary>Soft lockup: a CPU stuck running kernel code without scheduling (~20 s). Hung task: a task stuck *sleeping* uninterruptibly (120 s), with the CPU free.</details>
-14. The device rebooted in the field. Where is the kernel log?
+13. The device rebooted in the field. Where is the kernel log?
     <details><summary>Answer</summary>In pstore/ramoops: reserved RAM that survives a warm reboot, read from `/sys/fs/pstore/` on the next boot.</details>
-15. How do you read a flame graph?
+14. How do you read a flame graph?
     <details><summary>Answer</summary>Width is the share of samples; y is stack depth (callee on top of caller); x order is alphabetical, not time. Look for wide boxes with nothing above them.</details>

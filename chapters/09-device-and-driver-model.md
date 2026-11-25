@@ -56,9 +56,9 @@ flowchart LR
 
 *Figure 9.1: devices and drivers can register in either order; the bus matches them and calls `probe()`. Deferral puts the device back in the queue.*
 
-### The device tree from zero
+#### The device tree from zero
 
-**The concept.** Hardware that can't announce itself must be described to the OS. On a PC, firmware tables (ACPI) and PCI enumeration tell the kernel what hardware exists. On an Arm SoC, most blocks (I2C controllers, a sensor hub, the display engine) sit at fixed addresses and can't be discovered by probing. Linux on Arm uses the **device tree**: a data structure the bootloader hands the kernel (section 7.6) that describes this hardware: a tree of nodes, each with properties.
+Hardware that can't announce itself must be described to the OS. On a PC, firmware tables (ACPI) and PCI enumeration tell the kernel what hardware exists. On an Arm SoC, most blocks (I2C controllers, a sensor hub, the display engine) sit at fixed addresses and can't be discovered by probing. Linux on Arm uses the **device tree**: a data structure the bootloader hands the kernel (section 7.6) that describes this hardware: a tree of nodes, each with properties.
 
 Bridge: it's the same thing your VMM generates for an arm64 guest. When you build an FDT with a virtio-mmio node, a GIC node and a memory node, you're writing a device tree.
 
@@ -91,18 +91,9 @@ Almost every driver, on any OS, follows the same lifecycle:
 
 A **platform driver** handles a device described by the device tree. This one compiles against real kernel headers and shows the four things almost every driver does: map registers, get resources, handle an interrupt in two halves, and manage power (runtime PM is section 7.5).
 
-Compilable version: [`code/kernel/demo_plat.c`](../code/kernel/demo_plat.c)
+Excerpt; the full compilable version is [`code/kernel/demo_plat.c`](../code/kernel/demo_plat.c).
 
 ```c
-#include <linux/clk.h>
-#include <linux/interrupt.h>
-#include <linux/io.h>
-#include <linux/module.h>
-#include <linux/mutex.h>
-#include <linux/of.h>
-#include <linux/platform_device.h>
-#include <linux/pm_runtime.h>
-
 #define REG_STATUS      0x00
 #define REG_DATA        0x04
 #define STATUS_READY    BIT(0)
@@ -138,20 +129,7 @@ static irqreturn_t demo_thread(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-/* Any path that touches the hardware brackets it with runtime PM calls. */
-static int demo_read_sample(struct demo_dev *d, u32 *val)
-{
-	int ret = pm_runtime_resume_and_get(d->dev);    /* powers up if needed */
-
-	if (ret < 0)
-		return ret;
-	mutex_lock(&d->lock);
-	*val = d->last_sample;
-	mutex_unlock(&d->lock);
-	pm_runtime_mark_last_busy(d->dev);
-	pm_runtime_put_autosuspend(d->dev);             /* suspend after the delay */
-	return 0;
-}
+/* Every path that touches the hardware brackets it with runtime PM get/put (section 7.5). */
 
 static int demo_runtime_suspend(struct device *dev)
 {
@@ -229,7 +207,7 @@ How to read it, and what an interviewer will probe:
 - **The match table.** `of_device_id` (the list of device-tree `compatible` strings this driver handles) plus `MODULE_DEVICE_TABLE` (exports it so udev can auto-load the module when a matching device appears).
 - **`devm_*` (device-managed resources).** Each `devm_` call records a cleanup action on the device; on probe failure or unbind they run in reverse order. No error-path `goto` ladder, no leaks, and no `remove()` needed here.
 - **Order in probe.** Set up all state first and request the interrupt late: the handler can run the instant it's registered, and must find initialized state.
-- **`-EPROBE_DEFER`.** `devm_clk_get()` returns it when the clock controller hasn't probed yet. Returning it tells the core to retry this probe after some other driver binds. `/sys/kernel/debug/devices_deferred` lists who's still waiting.
+- **`-EPROBE_DEFER`.** `devm_clk_get()` returns it when the clock controller hasn't probed yet. Returning it tells the core to retry this probe after some other driver binds. `/sys/kernel/debug/devices_deferred` lists who's still waiting. Nice to know: **fw_devlink** turns device-tree references (`clocks`, `power-domains`…) into **device links** (supplier → consumer records), so the core can hold back a consumer's probe until its suppliers are bound and suspend consumers before suppliers, cutting most deferral churn.
 - **Review comment to expect:** this sketch reads the device in its interrupt handlers without a runtime-PM reference. A production driver must guarantee the device is powered whenever its interrupt can fire.
 
 ## 9.3 Interrupts: top and bottom halves
@@ -273,24 +251,17 @@ sequenceDiagram
 | Workqueue | Shared kernel worker threads | Yes | Work from any context, possibly delayed |
 | Softirq / tasklet | Runs right after the hard IRQ, still atomic | No | High-rate networking and block paths; avoid in new drivers |
 
+Network drivers use a fourth pattern, **NAPI**: the interrupt only schedules a poll, which drains the receive ring with interrupts off until it's empty (section 19.2).
+
 A **workqueue** queues a function to run later in a kernel worker thread. It's the tool when work isn't tied to one interrupt or must be delayed:
 
 ```c
-struct demo_dev {
-	struct work_struct work;
-	/* ... */
-};
-
-static void demo_work_fn(struct work_struct *w)
-{
-	struct demo_dev *d = container_of(w, struct demo_dev, work);
-	/* Process context: may sleep, take mutexes, allocate with GFP_KERNEL. */
-}
-
-/* probe:            INIT_WORK(&d->work, demo_work_fn);          */
-/* any context:      schedule_work(&d->work);                    */
-/* remove/teardown:  cancel_work_sync(&d->work);                 */
+INIT_WORK(&d->work, demo_work_fn);     /* probe: demo_work_fn(struct work_struct *w) runs in a worker thread */
+schedule_work(&d->work);               /* from any context, including a hard IRQ */
+cancel_work_sync(&d->work);            /* teardown: wait for it before freeing d */
 ```
+
+Inside `demo_work_fn()`, `container_of(w, struct demo_dev, work)` gets back to the device, and the code may sleep, take mutexes and allocate with `GFP_KERNEL`.
 
 Bridge: your VMM's backend threads woken by an ioeventfd are the user-space version of this split. KVM's handler just signals the eventfd (top half); your thread does the work (bottom half). vhost does the same with kernel worker threads.
 
@@ -377,7 +348,7 @@ A driver never hands a device `virt_to_phys(buf)`; it asks the DMA API for a `dm
 | On non-coherent arm64 | Mapped uncached: no maintenance, slower CPU access | Cached; maintenance at map, unmap and sync |
 | Ownership | Shared; both sides see updates | Passes to the device at map, back at unmap/sync |
 
-### Streaming DMA on a non-coherent arm64 SoC
+#### Streaming DMA on a non-coherent arm64 SoC
 
 ```mermaid
 sequenceDiagram
@@ -401,34 +372,24 @@ sequenceDiagram
 The receive path in code, reusing one buffer:
 
 ```c
-static int demo_rx_setup(struct device *dev, void *buf, size_t len,
-			 dma_addr_t *handle)
-{
-	/* Declare what the device can address; fall back to 32 bits. */
-	if (dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64)) &&
-	    dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32)))
-		return -ENODEV;
+/* setup: declare what the device can address (fall back to 32 bits), then map */
+if (dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64)) &&
+    dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32)))
+	return -ENODEV;
+handle = dma_map_single(dev, buf, len, DMA_FROM_DEVICE);   /* clean caches; device owns buf */
+if (dma_mapping_error(dev, handle))
+	return -ENOMEM;
+/* ...program handle into the device... */
 
-	*handle = dma_map_single(dev, buf, len, DMA_FROM_DEVICE);
-	if (dma_mapping_error(dev, *handle))
-		return -ENOMEM;
-	return 0;               /* program *handle into the device */
-}
-
-/* Completion interrupt (threaded part): hand the buffer to the CPU and back. */
-static void demo_rx_complete(struct device *dev, void *buf, size_t len,
-			     dma_addr_t handle)
-{
-	dma_sync_single_for_cpu(dev, handle, len, DMA_FROM_DEVICE);
-	/* ... CPU reads buf ... */
-	dma_sync_single_for_device(dev, handle, len, DMA_FROM_DEVICE);
-	/* ... re-arm the device with the same handle ... */
-}
+/* each completion (threaded IRQ handler): */
+dma_sync_single_for_cpu(dev, handle, len, DMA_FROM_DEVICE);    /* invalidate; CPU owns buf */
+/* ...CPU reads buf... */
+dma_sync_single_for_device(dev, handle, len, DMA_FROM_DEVICE); /* device owns it again; re-arm */
 ```
 
 A transmit-side version: [`code/kernel/demo_dma.c`](../code/kernel/demo_dma.c). Not mappable for DMA: stack memory, `vmalloc()` memory and the kernel image; use page-allocator or `kmalloc()` memory.
 
-### The IOMMU
+#### The IOMMU in Linux
 
 An **IOMMU** (the **SMMU** on Arm; Intel VT-d and AMD-Vi on PCs) is an MMU for devices: it translates every DMA address through a page table chosen per device (strictly, per group of devices it can't tell apart).
 
@@ -446,9 +407,9 @@ Bridge to your VMM: **VFIO** device passthrough gives a device's IOMMU domain to
 
 ## 9.6 High-speed peripherals: PCIe and USB primer
 
-PCIe and USB are hardware standards, so the concepts below are the same on every OS; only the probe code at the end of each part is Linux.
+### The concept
 
-### PCIe
+PCIe and USB are hardware standards, so these concepts are the same on every OS.
 
 **PCIe** is a packet-switched, point-to-point link: the CPU's **root complex** connects through root ports (and optional switches) to **endpoints** such as an NVMe SSD, a Wi-Fi chip or a modem. Every function has a **config space** (4 KB of standard registers) that the kernel reads during enumeration.
 
@@ -465,11 +426,21 @@ flowchart LR
 *Figure 9.5: PCIe is a tree of links. Interrupts are just writes travelling up the same tree.*
 
 - **BARs** (Base Address Registers) in config space describe the device's register windows. The kernel sizes each one (write all-ones, read back the mask), assigns it an address, and the driver maps it like any MMIO region.
-- **Bus mastering:** a device may issue DMA only after the driver calls `pci_set_master()`.
+- **Bus mastering:** a device may issue DMA only after the driver enables it in config space (Linux: `pci_set_master()`).
 - **MSI-X:** instead of an interrupt wire, the device signals by writing a value to an address the kernel programmed (on Arm, the GIC ITS). Each vector can target a different CPU, so a multi-queue NVMe or NIC gets one interrupt per queue per CPU. A plain wire (INTx) is shared and slow; avoid it.
 - **Power:** ASPM (Active State Power Management) drops an idle link into L0s or L1 (with deeper L1.1/L1.2 substates) automatically; device power states D0 (on) to D3hot/D3cold (off) are driven by runtime PM. On a battery device, a link that never enters L1 is a classic drain.
 
-**In Linux,** the probe of a PCI driver, as real API usage (6.8):
+**USB** in five points:
+
+- **Host controller:** on modern systems it's **xHCI** (the standard USB 3 host controller interface), attached over PCIe or built into the SoC. Phones also run the port in **device (gadget) mode** to appear as a USB device to a PC.
+- **Topology:** a tree of hubs and devices. Each device has descriptors: device → configuration → **interfaces** → **endpoints** (control, bulk, interrupt, isochronous).
+- **Drivers bind to interfaces**, not devices: a headset might expose an audio interface and a HID interface handled by two drivers.
+- **I/O is asynchronous:** submit a request for one transfer on one endpoint, get a completion callback.
+- **Selective suspend:** after an idle delay the host suspends the device; remote wakeup lets it signal activity. A device that never suspends keeps the controller and link awake.
+
+### In Linux
+
+The probe of a PCI driver, as real API usage (`pcim_iomap_region()` since 6.12; older drivers use the now-deprecated `pcim_iomap_regions()` + `pcim_iomap_table()`):
 
 ```c
 static int demo_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
@@ -480,17 +451,16 @@ static int demo_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	ret = pcim_enable_device(pdev);         /* power to D0, enable BARs; managed */
 	if (ret)
 		return ret;
-	ret = pcim_iomap_regions(pdev, BIT(0), KBUILD_MODNAME);  /* claim + map BAR 0 */
-	if (ret)
-		return ret;
-	regs = pcim_iomap_table(pdev)[0];
+	regs = pcim_iomap_region(pdev, 0, KBUILD_MODNAME);   /* claim + map BAR 0; managed */
+	if (IS_ERR(regs))
+		return PTR_ERR(regs);
 	pci_set_master(pdev);                   /* allow the device to DMA */
 
 	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
 	if (ret)
 		return ret;
 
-	/* 1..8 vectors, MSI-X preferred; freed automatically on a managed device. */
+	/* 1..8 vectors, MSI-X preferred; freed on unbind because the device is pcim-managed. */
 	nvec = pci_alloc_irq_vectors(pdev, 1, 8, PCI_IRQ_MSIX | PCI_IRQ_MSI);
 	if (nvec < 0)
 		return nvec;
@@ -512,15 +482,9 @@ MODULE_DEVICE_TABLE(pci, demo_pci_ids);
 
 Bridge: a virtio-pci device in your VMM is exactly this from the other side. You emulate config space, expose BARs (common config, notify, ISR) and an MSI-X table, and the guest's probe above is what reads them.
 
-### USB
+USB in Linux: a driver submits a **URB** (USB request block: one transfer to one endpoint) and gets a completion callback; selective suspend is runtime PM, bracketed with `usb_autopm_get_interface()` / `usb_autopm_put_interface()` (the USB wrappers around runtime PM get/put).
 
-- **Host controller:** on modern systems it's **xHCI** (the standard USB 3 host controller interface); the kernel's xHCI driver talks to it over PCIe or as a platform device. Phones also run the port in **device (gadget) mode** to appear as a USB device to a PC.
-- **Topology:** a tree of hubs and devices. Each device has descriptors: device → configuration → **interfaces** → **endpoints** (control, bulk, interrupt, isochronous).
-- **Drivers bind to interfaces**, not devices: a headset might expose an audio interface and a HID interface handled by two drivers.
-- **I/O** is asynchronous: a Linux driver submits a **URB** (USB request block: one transfer to one endpoint) and gets a completion callback.
-- **Autosuspend:** USB uses runtime PM. After an idle delay the kernel suspends the device (selective suspend); remote wakeup lets it signal activity. Drivers bracket I/O with `usb_autopm_get_interface()` / `usb_autopm_put_interface()` (the USB wrappers around runtime PM get/put). A device that never autosuspends keeps the controller and link awake.
-
-### Bring-up vocabulary
+#### Bring-up vocabulary
 
 - **BSP** (board support package): the bootloader, device tree, kernel config and drivers for one board.
 - **`earlycon`**: a minimal console that works before the real serial driver loads; the first thing you get working.

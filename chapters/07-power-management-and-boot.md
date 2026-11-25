@@ -38,6 +38,8 @@ flowchart LR
 
 ## 7.1 Where the power goes
 
+### The concept
+
 A chip burns power in two ways. **Dynamic (switching) power** is spent charging and discharging transistors on every clock edge: roughly proportional to capacitance × voltage² × frequency. **Leakage (static) power** flows through any powered transistor, even when the clock is stopped.
 
 Two consequences drive every mechanism in this chapter:
@@ -56,11 +58,13 @@ When a CPU has nothing to run, the OS puts it into an **idle state**. States ran
 - **Exit latency:** how long it takes to wake from the state.
 - **Target residency:** the minimum time you must stay in the state for it to save energy, since entering and leaving costs energy too.
 
-| Typical Arm state | What's off | Exit latency (rough) | Saves |
+| Typical Arm state | What's off | Exit latency (Snapdragon 865 example) | Saves |
 | --- | --- | --- | --- |
-| WFI | Core clock gated; state kept | ~1 µs | A little |
-| Core power-down | Core powered off; registers and L1 lost | ~100s of µs | Leakage of one core |
-| Cluster power-down | Whole cluster incl. shared L2/L3 | ~1 ms or more | Leakage of the cluster |
+| WFI | Core clock gated; state kept | Around a microsecond | A little |
+| Core power-down | Core powered off; registers and L1 lost | ~0.5 ms (little) to ~1 ms (big); pays off after ~4 ms | Leakage of one core |
+| Cluster power-down | Whole cluster incl. shared L3 | ~6.5 ms; pays off after ~10 ms | Leakage of the cluster |
+
+The example numbers are the `exit-latency-us` and `min-residency-us` values in the mainline device tree for that SoC (`sm8250.dtsi`); other chips differ, but the orders of magnitude (µs, ~1 ms, several ms) are typical.
 
 **Choosing a state is prediction.** When a CPU goes idle, the OS estimates how long it will stay idle (from the next timer and recent wakeup history) and picks the deepest state whose target residency fits that estimate and whose exit latency the system can tolerate right now. Wrong guesses cost both ways: too shallow wastes leakage; too deep adds wake latency (a dropped frame or a slow touch response).
 
@@ -96,7 +100,6 @@ Why it matters for an AI device: a fanless handheld can shed only a few watts co
 
 - **cpufreq** sets each CPU's clock. CPUs sharing a clock form one **policy**. Operating points are **OPPs**, listed in the device tree.
 - Governors: **schedutil** (the default on most Arm devices) is called by the scheduler on every utilization update and requests roughly 1.25 × the frequency needed for the current load ([docs](https://docs.kernel.org/scheduler/schedutil.html)). **performance / powersave** pin to max or min (useful for experiments). **ondemand / conservative** are the older sampling governors.
-- **EAS** (energy-aware scheduling) and **uclamp** (utilization hints from user space) make the core-and-frequency decision on big.LITTLE (sections 6.9, 6.10).
 - **Thermal framework:** **thermal zones** with **trip points** (passive, hot, critical). Crossing a passive trip makes a thermal governor (`step_wise`, or `power_allocator`, which budgets watts across CPU and GPU) throttle cooling devices; critical means shutdown.
 - Battery state lives in the `power_supply` class (`/sys/class/power_supply/battery/`: capacity, current now, voltage), fed by a fuel-gauge driver. Measure drain as current over time, ideally per power rail.
 
@@ -121,15 +124,11 @@ PCs name these ACPI S0ix (Windows "Modern Standby"), S3 and S4. A phone **suspen
 
 Android's **wakelocks** are this mechanism exposed to apps and system services: an app holding a wakelock keeps the device out of suspend. A leaked wakelock is the classic battery-drain bug.
 
+**Freezing processes without suspending.** Suspend freezes all of user space; an OS can also freeze just the apps the user isn't using. Android's **cached apps freezer** (Android 11+) keeps background apps in RAM but stops all their threads with the Linux cgroup v2 freezer, so they burn no CPU yet resume instantly instead of cold-starting ([AOSP](https://source.android.com/docs/core/perf/cached-apps-freezer)). iOS suspends background apps in a similar way.
+
 ### In Linux
 
-Writing to `/sys/power/state` enters sleep, and `/sys/power/mem_sleep` selects what `mem` means ([docs](https://docs.kernel.org/admin-guide/pm/sleep-states.html)).
-
-| State | Write | What's powered | Wake latency |
-| --- | --- | --- | --- |
-| Suspend-to-idle (`s2idle`) | `freeze` (or `mem` when `mem_sleep` = s2idle) | User space frozen, devices suspended, CPUs in their deepest idle state | Lowest |
-| Suspend-to-RAM (`deep`) | `mem` | Only RAM, in self-refresh; firmware brings CPUs back | Higher |
-| Hibernation | `disk` | Nothing; memory image on storage | Highest (rare on phones) |
+Writing to `/sys/power/state` enters sleep ([docs](https://docs.kernel.org/admin-guide/pm/sleep-states.html)): `freeze` is suspend-to-idle (**s2idle**), `disk` is hibernation, and `mem` means whatever `/sys/power/mem_sleep` selects: `s2idle` or `deep` (suspend-to-RAM, where firmware powers the CPUs off and back on through PSCI).
 
 #### The suspend sequence
 
@@ -188,33 +187,23 @@ sequenceDiagram
 The driver side, as real API usage:
 
 ```c
-/* probe: this device may wake the system */
-device_init_wakeup(dev, true);
+device_init_wakeup(dev, true);                 /* probe: may wake the system */
 
-/* threaded IRQ handler: hold the system awake until user space reads */
-static irqreturn_t btn_thread(int irq, void *data)
+static irqreturn_t btn_thread(int irq, void *data)   /* threaded IRQ handler */
 {
 	struct btn *b = data;
 
-	pm_stay_awake(b->dev);
+	pm_stay_awake(b->dev);                 /* hold the system awake... */
 	kfifo_put(&b->events, read_event(b));
 	wake_up_interruptible(&b->wq);
 	return IRQ_HANDLED;
 }
 
-/* read(): once the queue drains, let the system sleep again */
-if (kfifo_is_empty(&b->events))
+if (kfifo_is_empty(&b->events))                /* in read(): ...until user space drains it */
 	pm_relax(b->dev);
 
-/* system suspend callback: arm the wake IRQ if user space allowed it */
-static int btn_suspend(struct device *dev)
-{
-	struct btn *b = dev_get_drvdata(dev);
-
-	if (device_may_wakeup(dev))
-		enable_irq_wake(b->irq);
-	return 0;
-}
+if (device_may_wakeup(dev))                    /* in the suspend callback */
+	enable_irq_wake(b->irq);               /* keep this IRQ able to wake us */
 ```
 
 #### "Why won't it stay asleep?"
@@ -223,7 +212,7 @@ A device losing 15% overnight is the classic interview prompt. The method is the
 
 1. **Did it suspend at all?** `/sys/power/suspend_stats/` (success, fail, last failed device). Failures point at a driver's suspend callback.
 2. **What kept it awake?** `/sys/kernel/debug/wakeup_sources` lists active time and event counts per source. A source with hours of active time is a leaked `pm_stay_awake()` or a user-space wakelock.
-3. **What woke it?** `/sys/power/pm_wakeup_irq` gives the last wake IRQ; per-IRQ counts in `/proc/interrupts`. A modem or Wi-Fi waking every few seconds is a classic.
+3. **What woke it?** `/sys/power/pm_wakeup_irq` gives the last wake IRQ; per-IRQ counts in `/proc/interrupts`. A modem or Wi-Fi waking every few seconds is a classic (section 19.10 covers Wi-Fi wake and packet filtering while asleep).
 4. **Is anything on while awake?** Devices stuck in `power/runtime_status` = `active` (section 7.5), CPUs not reaching deep idle states (`cpuidle/state*/usage`).
 5. **Measure.** Per-rail current from the PMIC (power management IC) or a power monitor ties the software story to milliamps.
 
@@ -259,7 +248,7 @@ The classic bugs, on any OS:
 
 ### In Linux
 
-This is **runtime PM** ([docs](https://docs.kernel.org/power/runtime_pm.html)). The driver supplies `runtime_suspend()` and `runtime_resume()` callbacks; the PM core owns the counter. The pattern every I/O path follows (the same calls appear in the driver of section 9.2):
+This is **runtime PM** ([docs](https://docs.kernel.org/power/runtime_pm.html)). The driver supplies `runtime_suspend()` and `runtime_resume()` callbacks; the PM core owns the counter. The pattern every I/O path follows (section 9.2 shows the probe-side setup):
 
 ```c
 static int demo_read_sample(struct demo_dev *d, u32 *val)
@@ -276,13 +265,8 @@ static int demo_read_sample(struct demo_dev *d, u32 *val)
 }
 ```
 
-| Call | Effect |
-| --- | --- |
-| `pm_runtime_resume_and_get(dev)` | Resume synchronously; keep the reference only if that succeeded |
-| `pm_runtime_get_sync(dev)` | Older form: leaves the count raised even on failure, a common leak |
-| `pm_runtime_put_autosuspend(dev)` | Drop the reference; suspend once idle for the delay |
-| `devm_pm_runtime_enable(dev)` | Turn runtime PM on in probe; undone automatically on unbind |
-
+- `pm_runtime_resume_and_get()` keeps the reference only if the resume succeeded. The older `pm_runtime_get_sync()` leaves the count raised even on failure: a classic leak.
+- `devm_pm_runtime_enable()` turns runtime PM on in probe and undoes it automatically on unbind.
 - A device starts SUSPENDED until the driver enables runtime PM.
 - A suspend callback returning `-EBUSY` keeps the device ACTIVE.
 - Debugging: `/sys/devices/.../power/runtime_status` shows the state; writing `on` to `power/control` forbids runtime suspend (handy to test whether PM causes a bug), `auto` re-allows it.
@@ -305,7 +289,9 @@ PCs do the same with UEFI firmware and ACPI tables describing the hardware; Arm 
 
 **Bridge first:** in your VMM's direct kernel boot, you load the kernel `Image` and a device tree into guest RAM, point a register at the device tree, set the PC to the kernel entry and run. On real hardware the firmware chain does exactly that.
 
-### In Linux (arm64)
+### In Linux
+
+On arm64:
 
 ```mermaid
 flowchart TB

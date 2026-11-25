@@ -1,33 +1,30 @@
 # Chapter 16: Kernel-flavoured coding problems, built in gates
 
-> **Why it matters:** both Consumer Devices postings grade "kernel concurrency, synchronization, memory ownership, and resource lifetimes", plus storage, crash handling and tracing. Nobody has published what this team asks in its coding rounds, so problems 16.1–16.4 are built to test exactly those skills, in OpenAI's gated format. Problem 16.5 is a reported OpenAI question.
+> **Why it matters:** both Consumer Devices postings grade "kernel concurrency, synchronization, memory ownership, and resource lifetimes", plus storage, crash handling and tracing. No one has published this team's coding questions, so 16.1–16.4 are built to test those skills in OpenAI's gated format. 16.5 is a reported OpenAI question.
 
 ## At a glance
 
-**How to play a gated round:** one problem grows through about four gates, and clearing roughly two is reported as the pass bar ([Aced](https://www.aced.io/guides/openai-software-engineer-interview)). Get gate 1 running fast, say each invariant before you write the function, and test as you go. To practise, do gates 1 and 2 of a problem in 45 minutes without looking, then gates 3 and 4 the next day.
+**How to play a gated round:** one problem grows through about four gates; clearing roughly two is the reported pass bar ([Aced](https://www.aced.io/guides/openai-software-engineer-interview)). Get gate 1 running fast, say each invariant before writing the function, and test as you go. Practise gates 1–2 in 45 minutes without looking, gates 3–4 the next day.
 
 **The problems, the OS idea behind each (in brackets), and the one thing to remember:**
 
-- **16.1 Address-space map** (how an OS records which addresses a process may touch): a sorted array of disjoint ranges. Every operation is "split at start, split at end, act on the whole ranges in between, merge equal neighbours". Decide what a hole in the middle of `mprotect` does, and say it.
-- **16.2 File-descriptor table** (handles to shared kernel objects, freed by reference count): each fd slot owns one reference to its file. A lookup takes its *own* reference while holding the table lock, so a racing `close` can't free the file under it. Never free while holding the lock.
-- **16.3 Crash-safe append-only log** (crash consistency: surviving power loss mid-write): each record carries a length and a CRC. Recovery replays from the start, stops at the first bad record and truncates there, so the state is always a prefix. Compaction: write temp → `fsync` → `rename` → `fsync` the directory.
-- **16.4 Overwriting log ring** (a system log whose writers never block): 64-bit sequence numbers and byte positions that only grow; the index is `lpos % size`. Writers evict the oldest records and never block; a reader behind the tail is told exactly how many records it lost.
+- **16.1 Address-space map** (how an OS records which addresses a process may touch): a sorted array of disjoint ranges; every operation is "split at start, split at end, act on the ranges between, merge equal neighbours".
+- **16.2 File-descriptor table** (handles to shared kernel objects, freed by reference count): each fd slot owns one reference. A lookup takes its *own* reference under the table lock, so a racing `close` can't free the file under it. Never free while holding the lock.
+- **16.3 Crash-safe append-only log** (surviving power loss mid-write): each record carries a length and a CRC. Recovery replays, stops at the first bad record and truncates there, so the state is always a prefix. Compaction: write temp → `fsync` → `rename` → `fsync` the directory.
+- **16.4 Overwriting log ring** (a system log whose writers never block): 64-bit sequence numbers and byte positions that only grow; the index is `lpos % size`. Writers evict the oldest records; a reader behind the tail is told how many it lost.
 - **16.5 Dependency version check** (binary search over versions, like bisecting a regression): compare versions numerically, part by part. Part 1 is one binary search. Part 2: support is monotonic only *within* a major version, so call once per group and binary-search inside the first supported one.
 
-**How the samples are checked.** Each program tests itself against a brute-force model or an exhaustive crash simulation, under AddressSanitizer and UndefinedBehaviorSanitizer; 16.2 and 16.4 also run under ThreadSanitizer. Each has a scale test with a time limit, so a wrong complexity fails `make test`.
+**How the samples are checked.** Each program tests itself against a brute-force model or an exhaustive crash simulation under AddressSanitizer and UBSan (16.2 and 16.4 also under ThreadSanitizer), plus a timed scale test, so a wrong complexity fails `make test`.
 
 ## 16.1 Address-space map
 
-**Prompt and gates.** Keep a process's mappings as page-aligned ranges, each with a protection value.
+### The concept
 
-- **Gate 1:** `map_fixed(start, len, prot)`, which replaces whatever is there, and `find(addr)`.
-- **Gate 2:** `unmap(start, len)`, which may split a range in two.
-- **Gate 3:** `protect(start, len, prot)`. Merge neighbours that end up with equal protection.
-- **Gate 4:** `map(len, prot)`, which picks the lowest free gap (first fit).
+**Prompt and gates.** Keep a process's mappings as page-aligned ranges, each with a protection value. Gates: (1) `map_fixed(start, len, prot)`, replacing whatever is there, and `find(addr)`; (2) `unmap(start, len)`, which may split a range in two; (3) `protect(start, len, prot)`, merging neighbours that end up equal; (4) `map(len, prot)` in the lowest free gap (first fit).
 
-**The OS idea.** A process's **virtual address space** is a set of ranges it is allowed to touch, each with permissions (read, write, execute) and a backing (a file, or zero-filled anonymous memory). The OS keeps these ranges in a per-process map. Mapping adds a range, unmapping removes one, and changing permissions on part of a range splits it. Every page fault starts with a lookup in this map: is the address inside a range, and does that range allow this access? (Windows keeps the same records and calls them VADs, virtual address descriptors.) You've seen this from the VMM side: guest RAM is one big `mmap`, and `mprotect` on part of it (say, a guard page) splits it exactly as in gate 3.
+**The OS idea.** A process's **virtual address space** is a set of ranges it may touch, each with permissions (read, write, execute) and a backing (a file, or zero-filled anonymous memory). The OS keeps them in a per-process map; changing permissions on part of a range splits it. Every page fault starts with a lookup here: is the address inside a range, and does the range allow this access? (Windows calls these records VADs, virtual address descriptors.)
 
-**Key idea.** Keep the ranges sorted, non-overlapping and in **canonical form**: two touching ranges never have the same protection, because they would have been merged. Then every range operation is three steps:
+**Key idea.** Keep the ranges sorted, non-overlapping and in **canonical form**: touching ranges never share a protection (they would have been merged). Then every range operation is three steps:
 
 1. Split the range that contains `start` (if `start` falls strictly inside it).
 2. Split the range that contains `end`.
@@ -37,13 +34,19 @@
 
 ![Figure 16.1: splitting and merging ranges](../figures/fig-16-1-vma-split-merge.svg)
 
-*Figure 16.1: changing one page in the middle splits a range into three; changing it back merges them, so the map never accumulates fragments.*
+*Figure 16.1: changing one page in the middle splits a range into three; changing it back merges them, so fragments never accumulate.*
 
-**The detail interviewers probe: what if `protect` hits a hole?** This version checks the whole range first and returns `-ENOMEM` with nothing changed. Real Linux walks the VMAs in order, so the ranges before the hole are already changed when it returns `-ENOMEM`. Neither is wrong, but say which one you built and why. `munmap` of a range that isn't mapped is not an error, in either.
+**The detail interviewers probe: what if `protect` hits a hole?** This version checks the whole range first and returns `-ENOMEM` with nothing changed. Linux walks the VMAs in order, so ranges before the hole are already changed when it returns `-ENOMEM`. Either is defensible; say which you built. `munmap` of an unmapped range is not an error in either.
 
-**In Linux.** Each range is a `struct vm_area_struct` (a **VMA**: one contiguous range of a process's addresses with the same permissions and backing); `mmap`, `munmap` and `mprotect` add, remove and split VMAs. The **maple tree** (the B-tree variant that has held a process's VMAs since Linux 6.1; it tracks the largest free gap in each subtree, so gap search is O(log n)). `mmap_lock` (the per-process reader-writer lock that protects the VMA set). `vm.max_map_count` (the per-process VMA limit, 65,530 by default).
+**Complexity.** `find` is O(log n). Updates are O(log n) to locate plus O(n) for the `memmove`; first-fit `map` is O(n). An array struggles at tens of thousands of mappings (a JIT, a large Java heap), hence the kernel's tree.
 
-**Complexity.** `find` is O(log n). Updates are O(log n) to locate plus O(n) for the `memmove`. First-fit `map` is O(n). An array is fine for an interview; it stops being fine at tens of thousands of mappings (a JIT, a large Java heap), which is why the kernel uses a tree.
+### In Linux
+
+Each range is a `struct vm_area_struct` (a **VMA**: one contiguous range of a process's addresses with the same permissions and backing); `mmap`, `munmap` and `mprotect` add, remove and split VMAs. The **maple tree** (the B-tree variant that has held a process's VMAs since Linux 6.1; it tracks the largest free gap per subtree, so gap search is O(log n)). `mmap_lock` (the per-process reader-writer lock protecting the VMA set). `vm.max_map_count` (the per-process VMA limit, [65,530 by default](https://docs.kernel.org/admin-guide/sysctl/vm.html)).
+
+**VMM bridge.** Guest RAM is one big `mmap`; `mprotect` on part of it (a guard page, say) splits the VMA as in gate 3. In the interview: "KVM memslots are another interval map, guest-physical to host-virtual, with the same split and lookup problems."
+
+### Code and follow-ups
 
 File: [`code/c/vma_map.c`](../code/c/vma_map.c)
 
@@ -53,21 +56,17 @@ File: [`code/c/vma_map.c`](../code/c/vma_map.c)
 
 **Follow-ups.**
 
-- *Make it thread-safe.* One reader-writer lock for the whole map (the classic `mmap_lock` model). Then explain why page faults on different VMAs contend on it, and what **per-VMA locks** (Linux 6.4) buy: a page fault takes only its own VMA's lock.
+- *Make it thread-safe.* One reader-writer lock for the whole map (the classic `mmap_lock` model). Then explain why faults on different VMAs contend on it, and what **per-VMA locks** (Linux 6.4) buy: a page fault takes only its own VMA's lock.
 - *Guard gaps.* Keep a gap below stack ranges in the first-fit search.
-- *The limit.* Splitting can fail on `vm.max_map_count`, so in real life even `munmap` can return `-ENOMEM`.
-- *Interview line as a VMM engineer:* "KVM memslots are another interval map, from guest-physical to host-virtual addresses, with the same split and lookup problems."
+- *The limit.* Splitting can exceed `vm.max_map_count`, so even `munmap` can return `-ENOMEM` ([mmap(2)](https://man7.org/linux/man-pages/man2/mmap.2.html)).
 
 ## 16.2 File-descriptor table with refcounted files
 
-**Prompt and gates.** Model a process's descriptor table.
+### The concept
 
-- **Gate 1:** `install(file)` returns the lowest free fd; `close(fd)`.
-- **Gate 2:** `dup` and `dup2`. Two fds can share one open file, which is released only when the last one closes.
-- **Gate 3:** `fork`: the child shares every open file with the parent.
-- **Gate 4:** thread safety, so that one thread can use a file while another closes its fd.
+**Prompt and gates.** Model a process's descriptor table. Gates: (1) `install(file)` returns the lowest free fd, plus `close(fd)`; (2) `dup` and `dup2`, so two fds share one open file, released when the last closes; (3) `fork`, where the child shares every open file; (4) thread safety: one thread uses a file while another closes its fd.
 
-**The OS idea.** A **file descriptor** is just an index into a per-process table. Each slot points to an **open file** object, which holds the file position and flags. Several slots, in one process or in several after `fork`, can point to the same open file, so it carries a **reference count**: the number of pointers to it. It is freed when the count drops to zero. Your VMM sees this every day: closing the VM fd from `KVM_CREATE_VM` doesn't destroy the VM while a vCPU fd is still open, because each vCPU holds its own reference to the VM. (Windows calls the same structure a handle table.)
+**The OS idea.** A **file descriptor** is an index into a per-process table. Each slot points to an **open file** object holding the file position and flags. Several slots, in one process or across a `fork`, can point to the same open file, so it carries a **reference count** and is freed when the count reaches zero. (Windows calls the same structure a handle table.)
 
 ```mermaid
 flowchart LR
@@ -91,9 +90,9 @@ flowchart LR
     c3 --> L
 ```
 
-*Figure 16.2: every slot owns one reference. `close` in either process drops one; the open file is released when the last slot (or the last borrowed reference) lets go.*
+*Figure 16.2: every slot owns one reference. The open file is released when the last slot (or borrowed reference) lets go.*
 
-**Key idea for gate 4.** A lookup (`fd_get`, like the kernel's `fget`) takes a **new reference while holding the table lock**. Once the caller holds its own reference, a racing `close` only removes the slot's reference, and the file stays alive until the caller drops its own.
+**Key idea for gate 4.** A lookup (`fd_get`) takes a **new reference while holding the table lock**. A racing `close` then only removes the slot's reference, and the file stays alive until the caller drops its own.
 
 ```mermaid
 sequenceDiagram
@@ -109,16 +108,22 @@ sequenceDiagram
     T1->>F: fd_put: refs 1 → 0, release
 ```
 
-*Figure 16.3: the reference taken under the lock is what makes the race safe. Without it, Thread 2's close would free the file while Thread 1 reads it.*
+*Figure 16.3: the reference taken under the lock makes the race safe; without it, Thread 2's close would free the file mid-read.*
 
 **Two rules that interviewers check.**
 
-1. **Never free under the lock.** `close` clears the slot under the lock and drops the reference after unlocking. In Linux, releasing a file can sleep, so the final release is deferred to `task_work` (a callback the kernel runs when the task returns to user space).
-2. **The decrement needs release-acquire ordering.** The thread that sees the count reach zero must see every other thread's writes to the object before it frees it. The increment can be relaxed, because the caller already holds a reference.
+1. **Never free under the lock.** `close` clears the slot under the lock and drops the reference after unlocking, because releasing a file can be slow or sleep.
+2. **The decrement needs release-acquire ordering:** the thread that sees zero must see every other thread's writes before it frees the object. The increment can be relaxed; the caller already holds a reference.
 
-**In Linux.** `struct files_struct` (a process's fd table). `struct file` (one open file: position, flags, refcount). `fget()` and `fput()` (take and drop a reference by fd). Nice to know: `fdget()` skips the reference when the table isn't shared with another thread, because nobody else can close the fd.
+**Complexity.** `install` is O(max/64): a bitmap of used fds, scanned a 64-bit word at a time with count-trailing-zeros. Everything else is O(1).
 
-**Complexity.** `install` is O(max/64): a bitmap of used fds, scanned a 64-bit word at a time with count-trailing-zeros. Everything else is O(1). Linux adds a second bitmap with one bit per full word and a `next_fd` hint, so the common case is nearly O(1).
+### In Linux
+
+`struct files_struct` (a process's fd table). `struct file` (one open file: position, flags, refcount). `fget()` and `fput()` (take and drop a reference by fd); the final `fput` usually defers the release to `task_work` (a callback run when the task returns to user space). A second bitmap, one bit per full word, plus a `next_fd` hint make `install` nearly O(1). Nice to know: `fdget()` skips the reference when no other thread shares the table, since nobody else can close the fd.
+
+**VMM bridge.** Closing the VM fd from `KVM_CREATE_VM` doesn't destroy the VM while a vCPU fd is open: creating a vCPU takes a reference on the VM (`kvm_get_kvm()`), and closing the vCPU fd drops it ([kvm_main.c](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/virt/kvm/kvm_main.c)).
+
+### Code and follow-ups
 
 File: [`code/c/fd_table.c`](../code/c/fd_table.c)
 
@@ -128,21 +133,18 @@ File: [`code/c/fd_table.c`](../code/c/fd_table.c)
 
 **Follow-ups.**
 
-- *Lock-free lookups.* The kernel's `fget` takes no lock: it reads the table under RCU (a scheme where readers take no lock and freeing waits until every reader that started earlier has finished) and takes the reference with an increment-if-not-zero, because the file might be mid-release. Explain why a plain increment would be a use-after-free.
-- *`O_CLOEXEC` and `close_range`.* A second bitmap marks close-on-exec fds; `exec` closes them all in one pass.
+- *Lock-free lookups.* The kernel's `fget` takes no lock: it reads the table under RCU (readers take no lock; freeing waits until every earlier reader has finished) and takes the reference with an increment-if-not-zero, because the file might be mid-release. Explain why a plain increment would be a use-after-free.
+- *`O_CLOEXEC`.* A second bitmap marks close-on-exec fds; `exec` closes them in one pass.
 
 ## 16.3 Crash-safe append-only key-value log
 
-**Prompt and gates.** A persistent string-to-string store; keys and values may contain any bytes.
+### The concept
 
-- **Gate 1:** `put`, `get` and `delete`, appended to a log file, with an in-memory index.
-- **Gate 2:** reopening the file rebuilds the state.
-- **Gate 3:** power can fail mid-write. After restart, the store must equal some prefix of the operations, never a mix.
-- **Gate 4:** compaction. The log grows forever under overwrites, so rewrite it with only the live keys, safely.
+**Prompt and gates.** A persistent string-to-string store whose keys and values may contain any bytes. Gates: (1) `put`, `get` and `delete` appended to a log file, with an in-memory index; (2) reopening rebuilds the state; (3) power can fail mid-write, and after restart the store must equal some prefix of the operations, never a mix; (4) compaction: rewrite the ever-growing log with only the live keys, safely.
 
-**The OS idea.** A **torn write** is a write that was only partly on disk when the power failed. Appending to a log means at most the *last* record can be torn. Recovery's job is to find where the valid data ends. A length alone can't prove that: a crash can leave a correct length followed by stale or zeroed blocks. A **CRC** (a checksum over the record) can.
+**The OS idea.** A **torn write** is one only partly on disk when the power failed. In an append-only log only the *last* record can be torn, and recovery must find where valid data ends. A length alone can't prove that (a crash can leave a correct length followed by stale or zeroed blocks); a **CRC** (a checksum over the record) can.
 
-**Key idea.** Each record is `magic | crc32 | key length | value length | key | value`, with a special value length meaning "delete". Recovery replays from offset 0 and **stops at the first record that is short, has a bad magic number or length, or fails its CRC**, then truncates the file there, so the next append doesn't land after garbage. An in-memory index maps each key to its value's offset. This is the design of Bitcask, Riak's storage engine.
+**Key idea.** Each record is `magic | crc32 | key length | value length | key | value`, with a special value length meaning "delete". Recovery replays from offset 0, **stops at the first record that is short, has a bad magic or length, or fails its CRC**, and truncates there, so the next append doesn't land after garbage. An in-memory index maps each key to its value's offset: the design of Bitcask, Riak's storage engine.
 
 ![Figure 16.4: record layout and recovery of a torn tail](../figures/fig-16-4-log-record-recovery.svg)
 
@@ -151,17 +153,23 @@ File: [`code/c/fd_table.c`](../code/c/fd_table.c)
 **Compaction, in the only safe order.**
 
 1. Write the live records to `db.tmp`.
-2. `fsync(db.tmp)`, so the data is on disk before anything points to it.
-3. `rename(db.tmp, db)`, which atomically replaces the old log.
-4. `fsync` the **directory**, so the rename itself survives a crash.
+2. `fsync(db.tmp)`: the data is on disk before anything points to it.
+3. `rename(db.tmp, db)`: atomically replaces the old log.
+4. `fsync` the **directory**: the rename itself survives a crash.
 
-A crash before step 3 leaves the old log intact; a crash after it leaves the new one. Skipping step 2 is the classic bug: the rename can reach the disk before the data, leaving a valid name for an empty or partial file (Chapter 17 explains why). Saving a VM snapshot or config file safely is the same four-step dance.
+A crash before step 3 leaves the old log; after it, the new one. Skipping step 2 is the classic bug: the rename can reach the disk before the data, leaving a valid name for an empty or partial file (Chapter 17 explains why).
 
-**In Linux.** `fsync()` (block until the file's data and metadata are on stable storage) and `rename()` (atomically replace one directory entry with another).
+**Complexity.** `get` is O(1) expected plus one `pread`; `put` is O(1) plus one write. Recovery is O(file size), compaction O(live data). Memory is O(keys): Bitcask's known limit is that every key must fit in RAM.
 
-**Complexity.** `get` is O(1) expected plus one `pread`. `put` is O(1) plus one write. Recovery is O(file size); compaction is O(live data). Memory is O(number of keys), which is Bitcask's known limit: every key must fit in RAM.
+**How it's tested.** The test cuts a 40-operation log at every byte length, reopens it and checks the state equals the longest complete prefix. It also flips single random bits (CRC-32 catches every single-bit error) and compacts 100,000 overwrites from about 3.3 MB to about 33 KB.
 
-**How it's tested.** For every byte length of a 40-operation log, the test cuts the file there, reopens it and checks the state equals the longest complete prefix. It also flips single random bits (CRC-32 catches every single-bit error) and compacts 100,000 overwrites from about 3.3 MB to about 33 KB.
+### In Linux
+
+`fsync()` (block until the file's data and metadata are on stable storage) and `rename()` (atomically replace one directory entry with another).
+
+**VMM bridge.** Saving a VM snapshot or config file safely is the same four-step dance.
+
+### Code and follow-ups
 
 File: [`code/c/log_kv.c`](../code/c/log_kv.c)
 
@@ -171,35 +179,38 @@ File: [`code/c/log_kv.c`](../code/c/log_kv.c)
 
 **Follow-ups.**
 
-- *Durability vs. speed.* `fsync` on every put is safe and slow (milliseconds on flash). Group commit batches many puts per `fsync`. Say what a caller is promised in each mode.
-- *Why stop at the first bad record instead of skipping it?* Later records may depend on it, and you can't tell a torn tail from mid-file corruption, so the safe answer is "longest valid prefix". A bad record mid-file means real corruption: report it, don't hide it.
-- *Range scans.* A hash index can't do them. That leads to an LSM tree: a sorted in-memory table flushed to sorted files.
+- *Durability vs. speed.* `fsync` per put is safe and slow; group commit batches puts per `fsync`. Say what each mode promises.
+- *Why stop at the first bad record instead of skipping it?* Later records may depend on it, and you can't tell a torn tail from mid-file corruption, so the safe answer is "longest valid prefix". Report a bad record mid-file as corruption; don't hide it.
+- *Range scans.* A hash index can't do them; that leads to an LSM tree (a sorted in-memory table flushed to sorted files).
 
 ## 16.4 Overwriting log ring with sequence numbers
 
-**Prompt and gates.** A fixed-size in-memory log, like the kernel's `dmesg` buffer.
+### The concept
 
-- **Gate 1:** `write(msg)` appends a variable-length record and never blocks or fails for lack of space: it evicts the oldest records.
-- **Gate 2:** each reader keeps its own position and reads records in order.
-- **Gate 3:** a reader that falls behind must be told exactly how many records it lost.
-- **Gate 4:** multiple writers and readers at once.
+**Prompt and gates.** A fixed-size in-memory log, like the kernel's `dmesg` buffer. Gates: (1) `write(msg)` appends a variable-length record and never blocks or fails for lack of space: it evicts the oldest; (2) each reader keeps its own position and reads in order; (3) a reader that falls behind is told exactly how many records it lost; (4) several writers and readers at once.
 
-**The OS idea.** Unlike the SPSC ring in section 11.1, this ring **overwrites**: the writer never waits for a reader. That's what an OS's own log needs: a message logged from an interrupt handler can't wait for a slow reader. Trace buffers and "flight recorders" that keep the last N seconds work the same way. The cost is that a slow reader can be **lapped** and lose records, so it must be told.
+**The OS idea.** Unlike the SPSC ring in section 11.1, this ring **overwrites**: a message logged from an interrupt handler can't wait for a reader. Trace buffers and "flight recorders" work the same way. A slow reader can be **lapped** and lose records, so it must be told.
 
 **Key idea.**
 
-1. Every record gets a 64-bit **sequence number**. Byte positions are 64-bit **logical** counters (`lpos`) that only grow; the index into the buffer is `lpos % size`.
-2. A record never straddles the end of the buffer. If it doesn't fit, it starts at the next multiple of `size` and the tail bytes are wasted, so a reader always copies one contiguous block.
-3. A descriptor array maps each live sequence number to its `[begin, end)`. Writing evicts from the tail until the new record fits.
-4. A reader whose sequence number is older than `tail_seq` adds the gap to its `lost` count and jumps to the oldest record still there.
+1. Every record gets a 64-bit **sequence number**. Byte positions are 64-bit **logical** counters (`lpos`) that only grow; the buffer index is `lpos % size`.
+2. A record never straddles the end of the buffer: if it doesn't fit, it starts at the next multiple of `size`, wasting the tail bytes, so a reader always copies one contiguous block.
+3. A descriptor array maps each live sequence number to its `[begin, end)`; writing evicts from the tail until the new record fits.
+4. A reader older than `tail_seq` adds the gap to its `lost` count and jumps to the oldest record still there.
 
 ![Figure 16.5: the log ring after a wrap and an eviction](../figures/fig-16-5-log-ring.svg)
 
 *Figure 16.5: seq 7 didn't fit before the end, so it starts at the next multiple of 64 and evicts seq 5. A reader still at seq 4 learns that it lost 2 records.*
 
-**In Linux.** This is the kernel log that `dmesg` reads. `printk()` (the kernel's logging call; its ring buffer has been lockless since Linux 5.10, and this problem mirrors it). `/dev/kmsg` (the device a reader uses for the kernel log; a reader that has been lapped gets `EPIPE`).
-
 **Complexity.** Write is O(length) plus O(1) amortized for eviction, because each record is evicted once. Read is O(length).
+
+### In Linux
+
+This is the kernel log that `dmesg` reads. `printk()` (the kernel's logging call; its ring buffer was replaced by a lockless design in Linux 5.10, which this problem mirrors). `/dev/kmsg` (the kernel log device; a reader whose next record was overwritten gets `EPIPE` once, then continues from the oldest record still there, [ABI doc](https://docs.kernel.org/admin-guide/abi-testing.html)).
+
+**VMM bridge.** A guest-console log buffer that keeps the last N KB for a crash report is exactly this ring.
+
+### Code and follow-ups
 
 File: [`code/c/log_ring.c`](../code/c/log_ring.c)
 
@@ -209,28 +220,31 @@ File: [`code/c/log_ring.c`](../code/c/log_ring.c)
 
 **Follow-ups.**
 
-- *Make writers lock-free.* In two sentences: a writer reserves space by moving the head with a compare-and-swap, writes the record, then commits it by changing its descriptor's state; readers ignore descriptors that aren't committed. It matters because `printk` must work from an NMI (an interrupt that can't be masked), where taking a lock the interrupted code holds would deadlock.
-- *A slow reader must not block writers.* The design guarantees it: readers never hold anything writers wait on, except the short lock.
-- *Survive a reboot.* Put the buffer in a reserved RAM region and add a header a later boot can validate. That's what ramoops/pstore does (Chapter 5).
-- *Interview line as a VMM engineer:* "a guest-console log buffer that keeps the last N KB for a crash report is exactly this ring."
+- *Make writers lock-free.* A writer reserves space by moving the head with a compare-and-swap, writes the record, then commits it via its descriptor's state; readers skip uncommitted descriptors. `printk` needs this because it must work from an NMI (an unmaskable interrupt), where taking a lock the interrupted code holds would deadlock.
+- *A slow reader must not block writers.* Readers never hold anything writers wait on, except the short lock.
+- *Survive a reboot.* Put the buffer in a reserved RAM region with a header a later boot can validate: ramoops/pstore (Chapter 5).
 
 ## 16.5 Dependency version check
 
-**Prompt, as reported.** You're given version strings such as `103.003.02` and an expensive API `is_supported(version)`. Find the earliest version that supports a feature, with as few calls as possible. Part 1 says that once a version supports the feature, every later one does too. Part 2's tests break that assumption: support can turn off again between versions. That follow-up reportedly takes most of the interview ([1point3acres](https://www.1point3acres.com/interview/post/7100047), [Linkjob](https://www.linkjob.ai/interview-questions/openai-coding-interview/)).
+### The concept
 
-**The OS idea.** An updater or package manager must decide which versions of a component work together, and each probe ("does this version support X?") can be expensive: a build, a boot, a test run. With a predicate that flips once from false to true across ordered versions, binary search finds the flip in O(log n) probes. That's also how `git bisect` finds the commit that introduced a kernel regression.
+**Prompt, as reported.** Given version strings such as `103.003.02` and an expensive API `is_supported(version)`, find the earliest version that supports a feature with as few calls as possible. Part 1: once a version supports it, every later one does. Part 2's tests break that: support can turn off again. That follow-up reportedly takes most of the interview ([1point3acres](https://www.1point3acres.com/interview/post/7100047), [Linkjob](https://www.linkjob.ai/interview-questions/openai-coding-interview/)).
+
+**The OS idea.** An updater must decide which component versions work together, and each probe can be expensive (a build, a boot, a test run). When a predicate flips once from false to true across ordered versions, binary search finds the flip in O(log n) probes; `git bisect` finds a kernel regression the same way.
 
 **Key idea.**
 
-- **Parse properly.** Compare numerically, part by part, so `1.10.0 > 1.9.9` and `003 == 3`. Treat missing parts as zero. Reject malformed input loudly. Sort the input yourself, because nobody said it's sorted.
+- **Parse properly.** Compare numerically, part by part, so `1.10.0 > 1.9.9` and `003 == 3`; missing parts are zero; reject malformed input loudly. Sort the input yourself; nobody said it's sorted.
 - **Part 1:** support looks like false … false, true … true across the sorted list, so one binary search for the first `true` takes O(log n) calls.
-- **Part 2:** ask which assumption still holds. The usual answer is "monotonic **within** a major version". Then call the API once on each group's newest version, in order. If it's unsupported, the whole group is; skip it. The first group whose newest version is supported contains the answer: binary-search inside it.
+- **Part 2:** ask which assumption still holds. The usual answer is "monotonic **within** a major version". Call the API once on each group's newest version, in order; if it's unsupported, the whole group is. The first group whose newest version is supported contains the answer: binary-search inside it.
 
 ![Figure 16.6: one call per major group, then binary search](../figures/fig-16-6-version-search.svg)
 
-*Figure 16.6: two calls rule out majors 101 and 102, one call finds the right group, and three more find the first supported version. Later groups are never called.*
+*Figure 16.6: two calls rule out majors 101 and 102, one finds the right group, and three more find the first supported version; later groups are never called.*
 
-**Complexity.** Part 1: O(log n) calls. Part 2: O(G + log n) calls, where G is the number of groups checked, plus O(n log n) to sort. If support can flip anywhere, no algorithm beats checking every version; say so.
+**Complexity.** Part 1: O(log n) calls. Part 2: O(G + log n) calls for G groups checked, plus O(n log n) to sort. If support can flip anywhere, nothing beats checking every version; say so.
+
+### Code and follow-ups
 
 File: [`code/cpp/version_check.cpp`](../code/cpp/version_check.cpp)
 
@@ -238,29 +252,29 @@ File: [`code/cpp/version_check.cpp`](../code/cpp/version_check.cpp)
 {{code/cpp/version_check.cpp}}
 ```
 
-**The other version of this question.** Some reports describe a constraint solver: given packages with version ranges, pick versions that satisfy every constraint, or explain the conflict. Outline it: parse ranges into intervals, then a backtracking search that tries the newest version first and prunes as soon as an interval becomes empty. General dependency resolution is NP-complete, which is why real resolvers (pip, cargo) use heuristics and backtracking with good error messages rather than promising speed.
+**The other version of this question.** Some reports describe a constraint solver: pick package versions that satisfy every range constraint, or explain the conflict. Outline: parse ranges into intervals, then backtrack, newest version first, pruning when an interval becomes empty. General dependency resolution is NP-complete, so real resolvers (pip, cargo) rely on heuristics and good error messages.
 
 ## Self-test
 
 1. What are the three steps of every range operation in the address-space map?
    <details><summary>Answer</summary>Split at <code>start</code>, split at <code>end</code>, act on the whole ranges in between (then merge equal neighbours).</details>
 2. `mprotect` covers a hole in the middle. What does Linux do, and what did this version do?
-   <details><summary>Answer</summary>Linux changes the VMAs before the hole and then returns <code>-ENOMEM</code>. This version checks first and changes nothing. Either is defensible; say which you built.</details>
+   <details><summary>Answer</summary>Linux changes the VMAs before the hole, then returns <code>-ENOMEM</code>. This version checks first and changes nothing. Say which you built.</details>
 3. Why must `fd_get` take its reference while holding the table lock?
    <details><summary>Answer</summary>Otherwise a racing <code>close</code> could drop the last reference and free the file between the lookup and the increment: a use-after-free.</details>
 4. Why does `close` drop the reference after unlocking?
-   <details><summary>Answer</summary>Releasing the file can be slow or sleep; never do that under a lock. The kernel even defers the final release to <code>task_work</code>.</details>
+   <details><summary>Answer</summary>Releasing the file can be slow or sleep; never do that under a lock. The kernel usually defers the final release to <code>task_work</code>.</details>
 5. Why does the log need a CRC and not just a length?
    <details><summary>Answer</summary>A crash can leave a correct length followed by stale or zeroed blocks. Only a checksum proves the bytes are the ones written.</details>
 6. In compaction, what goes wrong if you skip `fsync(db.tmp)` before `rename`?
    <details><summary>Answer</summary>The rename can reach the disk before the data, leaving a valid name for an empty or partial file after a crash.</details>
 7. Why does the log ring never let a record straddle the end of the buffer?
-   <details><summary>Answer</summary>So a reader (and writer) always copies one contiguous block. The price is a few wasted bytes at the end.</details>
+   <details><summary>Answer</summary>So readers and writers always copy one contiguous block, at the price of a few wasted bytes.</details>
 8. A reader's next sequence number is 4 and `tail_seq` is 6. What happens?
-   <details><summary>Answer</summary>It adds 2 to its lost count and resumes at seq 6, the oldest record still in the buffer. <code>/dev/kmsg</code> reports this case as <code>EPIPE</code>.</details>
+   <details><summary>Answer</summary>It adds 2 to its lost count and resumes at seq 6, the oldest record still there. <code>/dev/kmsg</code> reports this case as <code>EPIPE</code>.</details>
 9. In the version check, Part 2, why is one call per major group enough to skip it?
    <details><summary>Answer</summary>Support is monotonic within a group, so if the newest version is unsupported, every earlier one in the group is too.</details>
 10. Without naming any Linux structure: what does the OS check in a process's address-space map on every page fault?
-    <details><summary>Answer</summary>Whether the faulting address lies inside a mapped range, and whether that range's permissions allow the access (read, write or execute). No range, or the wrong permission, means the process gets a segmentation fault.</details>
+    <details><summary>Answer</summary>Whether the address lies inside a mapped range, and whether that range's permissions allow the access. Otherwise the process gets a segmentation fault.</details>
 11. Why does an OS's own log overwrite old records instead of blocking the writer?
-    <details><summary>Answer</summary>Writers include interrupt handlers and code holding locks, which can't wait for a slow reader. Losing old records is the lesser harm, as long as a reader is told how many it lost.</details>
+    <details><summary>Answer</summary>Writers include interrupt handlers and lock holders, which can't wait for a slow reader. Losing old records is the lesser harm, as long as readers are told how many they lost.</details>

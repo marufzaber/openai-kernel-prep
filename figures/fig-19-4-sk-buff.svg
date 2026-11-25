@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="470" viewBox="0 0 960 470" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333"/>
+    </marker>
+  </defs>
+  <rect width="960" height="470" fill="#ffffff"/>
+  <text x="20" y="30" font-size="18" font-weight="bold" fill="#111">A packet buffer: metadata separate from data (Linux: struct sk_buff)</text>
+
+  <!-- metadata struct, spans the buffer width so pointers drop straight down -->
+  <rect x="20" y="50" width="760" height="110" rx="8" fill="#f3f3f3" stroke="#555" stroke-width="2"/>
+  <text x="400" y="74" font-size="15" font-weight="bold" text-anchor="middle" fill="#111">sk_buff: metadata only, no packet bytes</text>
+  <g font-size="13" fill="#111">
+    <text x="190" y="100">len: bytes in the packet</text>
+    <text x="190" y="120">dev: the interface</text>
+    <text x="190" y="140">sk: owning socket</text>
+    <text x="420" y="100">protocol, flow hash, header offsets</text>
+    <text x="420" y="120">users: refcount of this sk_buff</text>
+    <text x="420" y="140">head / data / tail / end pointers ↓</text>
+  </g>
+
+  <!-- four pointers, straight down -->
+  <g stroke="#333" stroke-width="1.8" marker-end="url(#arr)">
+    <line x1="30"  y1="160" x2="30"  y2="236"/>
+    <line x1="170" y1="160" x2="170" y2="236"/>
+    <line x1="525" y1="160" x2="525" y2="236"/>
+    <line x1="635" y1="160" x2="635" y2="236"/>
+  </g>
+  <g font-size="14" font-weight="bold" fill="#111">
+    <text x="38"  y="205">head</text>
+    <text x="178" y="205">data</text>
+    <text x="533" y="205">tail</text>
+    <text x="643" y="205">end</text>
+  </g>
+
+  <!-- linear buffer: y=240..300 -->
+  <g font-size="13" text-anchor="middle">
+    <rect x="20"  y="240" width="150" height="60" fill="#ffffff" stroke="#888" stroke-dasharray="5,3"/>
+    <text x="95" y="274" fill="#666">headroom</text>
+    <rect x="170" y="240" width="90" height="60" fill="#e3eefc" stroke="#1f6fd1"/>
+    <text x="215" y="274" fill="#111">Ethernet</text>
+    <rect x="260" y="240" width="65" height="60" fill="#e3eefc" stroke="#1f6fd1"/>
+    <text x="292" y="274" fill="#111">IP</text>
+    <rect x="325" y="240" width="65" height="60" fill="#e3eefc" stroke="#1f6fd1"/>
+    <text x="357" y="274" fill="#111">TCP</text>
+    <rect x="390" y="240" width="135" height="60" fill="#cfe3c9" stroke="#2e7d32"/>
+    <text x="457" y="274" fill="#111">payload</text>
+    <rect x="525" y="240" width="110" height="60" fill="#ffffff" stroke="#888" stroke-dasharray="5,3"/>
+    <text x="580" y="274" fill="#666">tailroom</text>
+    <rect x="635" y="240" width="145" height="60" fill="#fff4d6" stroke="#b08900"/>
+    <text x="707" y="266" fill="#111">shared info:</text>
+    <text x="707" y="284" fill="#111">frags[ ], refcount</text>
+  </g>
+  <text x="20" y="322" font-size="13" fill="#555">one allocation: the "head buffer"</text>
+
+  <!-- page frags -->
+  <text x="870" y="216" font-size="13" text-anchor="middle" fill="#2e7d32">more payload</text>
+  <text x="870" y="232" font-size="13" text-anchor="middle" fill="#2e7d32">(scatter-gather)</text>
+  <rect x="805" y="244" width="140" height="36" fill="#cfe3c9" stroke="#2e7d32"/>
+  <text x="875" y="267" font-size="13" text-anchor="middle" fill="#111">page fragment</text>
+  <rect x="805" y="292" width="140" height="36" fill="#cfe3c9" stroke="#2e7d32"/>
+  <text x="875" y="315" font-size="13" text-anchor="middle" fill="#111">page fragment</text>
+  <path d="M 780 262 L 802 262" stroke="#2e7d32" stroke-width="1.8" fill="none" marker-end="url(#arr)"/>
+  <path d="M 780 285 C 792 290, 795 305, 802 308" stroke="#2e7d32" stroke-width="1.8" fill="none" marker-end="url(#arr)"/>
+
+  <!-- operations -->
+  <g font-size="14" fill="#111">
+    <text x="20" y="372"><tspan font-weight="bold">Receive:</tspan> each layer strips its header by moving <tspan font-family="monospace">data</tspan> forward (skb_pull). No bytes are copied.</text>
+    <text x="20" y="398"><tspan font-weight="bold">Transmit:</tspan> reserve headroom up front; each layer prepends its header by moving <tspan font-family="monospace">data</tspan> back (skb_push).</text>
+    <text x="20" y="424"><tspan font-weight="bold">Clone:</tspan> a second sk_buff pointing at the same data (e.g. for tcpdump); the shared refcount keeps the data alive.</text>
+  </g>
+</svg>

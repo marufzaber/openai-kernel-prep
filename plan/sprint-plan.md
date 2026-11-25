@@ -61,6 +61,8 @@ flowchart LR
 | P1 | Scheduling | 6 | EEVDF, classes, wakeups, EAS, uclamp |
 | P1 | Power and boot | 7 | Idle, frequency, suspend, runtime PM, wakeups, boot time |
 | P1 | Security | 8 | Namespaces, seccomp, SELinux, verified boot, mitigations |
+| P1 | Networking | 19 | Packet path NIC ring → NAPI → socket, offloads, RSS, bufferbloat, XDP, Wi-Fi power save, vhost-net |
+| P1 | Kernel development workflow | 20 | Release cycle, stable/LTS/GKI, a well-formed patch, `git bisect`, KUnit/kselftest/syzbot |
 | P1 | Device design | 12 | OTA, memory pressure, wake word, crash pipeline, sandbox |
 | P2 | Drivers and peripherals | 9 | Probe, device tree, IRQ halves, DMA/IOMMU, PCIe/USB |
 | P2 | Rust in the kernel | 10 | Ownership in C terms, layering, status |
@@ -86,16 +88,16 @@ flowchart LR
 | Tue Dec 1 | 2.5 | Bounded blocking queue (11.5) | Ch 2, second half; explain RCU out loud in 5 minutes |
 | Wed Dec 2 | 2.5 | Resumable iterator (13.3) | Ch 3; Ch 14 Group D, D1–D4 |
 | Thu Dec 3 | 2.5 | malloc and free (11.6) | Design: OTA update (12.1), timed |
-| Fri Dec 4 | 2.5 | Spreadsheet (13.4) | Ch 5; ftrace, perf, bpftrace hands-on in a VM |
+| Fri Dec 4 | 2.5 | Spreadsheet (13.4) | Ch 5; build and boot a kernel in QEMU with virtme-ng (20.4), then ftrace, perf, bpftrace in it |
 | Sat Dec 5 | 5 | Mock #2 (paid or peer) | Ch 6; design: memory pressure (12.2) |
 | Sun Dec 6 | 5 | GPU credits (13.5); `cd` (13.6) | Deck slides 6–8; STAR stories (Ch 15) |
 | Mon Dec 7 | 2.5 | In-memory database (13.7) | Ch 7; Ch 17, first half |
 | Tue Dec 8 | 2.5 | Web crawler (13.8) | Ch 8; Ch 18 boot integrity and keys |
 | Wed Dec 9 | 2.5 | Crash-safe KV log (16.3) | Ch 4, second half; design: wake word (12.3) |
 | Thu Dec 10 | 2.5 | Node counting (13.9); version check (16.5) | Design: crash pipeline (12.4); Ch 14 Group A |
-| Fri Dec 11 | 2.5 | Mock #3, kernel-focused, with two Group D snippets | Ch 9; Ch 14 Group C; skim Ch 10 |
+| Fri Dec 11 | 2.5 | Mock #3, kernel-focused, with two Group D snippets | Ch 9; Ch 19 (networking); skim Ch 10 |
 | Sat Dec 12 | 5 | Mock #4, full coding round; one agentic-round practice | Present the deck, timed at 40 min; OS role: Ch 18; Kernel role: Ch 17 second half |
-| Sun Dec 13 | 4 | Redo your weakest problem; bit utilities (13.10) | Ch 14 Groups B and D; every self-test |
+| Sun Dec 13 | 4 | Redo your weakest problem or the work queue (13.11); bit utilities (13.10) | Ch 20 (patch workflow); Ch 14 Groups B–E; every self-test |
 | Mon Dec 14 | 1 | — | Rest. Check your setup (IDE, compiler, camera). |
 
 For mocks, ask a kernel-savvy colleague outside your org, or use a paid service. Do at least two with another person; solo mocks don't catch communication gaps.

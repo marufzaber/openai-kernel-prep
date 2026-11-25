@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="330" viewBox="0 0 960 330" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="960" height="330" fill="#ffffff"/>
+  <!-- row labels -->
+  <text x="20" y="72" font-weight="bold">Mainline</text>
+  <text x="20" y="88" font-size="13" fill="#555">(Linus)</text>
+  <text x="20" y="168" font-weight="bold">linux-next</text>
+  <text x="20" y="236" font-weight="bold">Stable</text>
+  <text x="20" y="252" font-size="13" fill="#555">(GKH, Sasha)</text>
+
+  <!-- mainline: merge window weeks 0-2 -->
+  <rect x="130" y="55" width="150" height="40" fill="#cfe3ff" stroke="#2b5ea8"/>
+  <text x="205" y="73" text-anchor="middle" font-weight="bold">Merge window</text>
+  <text x="205" y="89" text-anchor="middle" font-size="13">~2 weeks, new features</text>
+  <!-- stabilisation weeks 2-9 -->
+  <rect x="280" y="55" width="525" height="40" fill="#ffe9c7" stroke="#b37400"/>
+  <text x="542" y="80" text-anchor="middle" font-weight="bold">Stabilisation: fixes only, one -rc a week</text>
+  <!-- next merge window -->
+  <rect x="805" y="55" width="135" height="40" fill="#cfe3ff" stroke="#2b5ea8" stroke-dasharray="5,3"/>
+  <text x="872" y="73" text-anchor="middle" font-size="13" font-weight="bold">Next merge</text>
+  <text x="872" y="89" text-anchor="middle" font-size="13" font-weight="bold">window</text>
+
+  <!-- rc ticks -->
+  <g font-size="13" text-anchor="middle" fill="#333">
+    <line x1="280" y1="95" x2="280" y2="108" stroke="#333"/><text x="280" y="123">rc1</text>
+    <line x1="355" y1="95" x2="355" y2="108" stroke="#333"/><text x="355" y="123">rc2</text>
+    <line x1="430" y1="95" x2="430" y2="108" stroke="#333"/><text x="430" y="123">rc3</text>
+    <line x1="505" y1="95" x2="505" y2="108" stroke="#333"/><text x="505" y="123">rc4</text>
+    <line x1="580" y1="95" x2="580" y2="108" stroke="#333"/><text x="580" y="123">rc5</text>
+    <line x1="655" y1="95" x2="655" y2="108" stroke="#333"/><text x="655" y="123">rc6</text>
+    <line x1="730" y1="95" x2="730" y2="108" stroke="#333"/><text x="730" y="123">rc7</text>
+  </g>
+  <!-- release marker -->
+  <polygon points="805,38 815,48 805,58 795,48" fill="#c0392b"/>
+  <text x="805" y="30" text-anchor="middle" font-weight="bold" fill="#c0392b">X.Y released</text>
+
+  <!-- linux-next -->
+  <rect x="280" y="150" width="525" height="34" fill="#e3f4e3" stroke="#2e7d32"/>
+  <text x="542" y="172" text-anchor="middle">Subsystem trees queue features for the NEXT merge window</text>
+  <line x1="805" y1="167" x2="845" y2="110" stroke="#2e7d32" stroke-width="2" marker-end="url(#g)"/>
+  <defs>
+    <marker id="g" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d32"/></marker>
+    <marker id="r" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/></marker>
+  </defs>
+  <text x="852" y="140" font-size="13" fill="#2e7d32">pulled in</text>
+
+  <!-- stable rows -->
+  <rect x="130" y="220" width="240" height="34" fill="#eeeeee" stroke="#777"/>
+  <text x="250" y="242" text-anchor="middle" font-size="13">X.(Y-1).z fixes for previous release</text>
+  <rect x="805" y="220" width="135" height="34" fill="#fbe0dc" stroke="#c0392b"/>
+  <text x="872" y="242" text-anchor="middle" font-size="13">X.Y.1, X.Y.2 …</text>
+  <line x1="805" y1="60" x2="805" y2="218" stroke="#c0392b" stroke-dasharray="4,3" marker-end="url(#r)"/>
+
+  <!-- axis -->
+  <line x1="130" y1="285" x2="940" y2="285" stroke="#333"/>
+  <g font-size="13" text-anchor="middle" fill="#333">
+    <text x="130" y="303">week 0</text><text x="205" y="303">1</text><text x="280" y="303">2</text>
+    <text x="355" y="303">3</text><text x="430" y="303">4</text><text x="505" y="303">5</text>
+    <text x="580" y="303">6</text><text x="655" y="303">7</text><text x="730" y="303">8</text>
+    <text x="805" y="303">9</text><text x="880" y="303">10</text>
+  </g>
+  <text x="535" y="323" text-anchor="middle" font-size="13" fill="#555">One cycle is roughly 9–10 weeks (rc6 to rc9 before release)</text>
+</svg>

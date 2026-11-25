@@ -1,4 +1,4 @@
-/* Bit and address utilities often asked in embedded screens. */
+/* Bit, address and input utilities: reverse bits, CIDR, range-to-CIDR, debounce. */
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -50,6 +50,33 @@ static bool in_cidr(uint32_t ip, uint32_t net, unsigned prefix)
 	return (ip & mask) == (net & mask);
 }
 
+/* Cover [first, last] with the fewest CIDR blocks. Returns how many were written. */
+struct cidr {
+	uint32_t net;
+	unsigned prefix;
+};
+
+static unsigned range_to_cidr(uint32_t first, uint32_t last, struct cidr *out, unsigned max)
+{
+	uint64_t start = first, end = (uint64_t)last + 1;   /* half-open; 64-bit so 2^32 fits */
+	unsigned n = 0;
+
+	while (first <= last && start < end && n < max) {
+		/* Biggest block aligned at start (its lowest set bit), shrunk to fit. */
+		uint64_t size = start ? (start & -start) : UINT64_C(1) << 32;
+		unsigned prefix = 32;
+
+		while (size > end - start)
+			size >>= 1;
+		for (uint64_t s = size; s > 1; s >>= 1)
+			prefix--;
+		out[n].net = (uint32_t)start;
+		out[n++].prefix = prefix;
+		start += size;
+	}
+	return n;
+}
+
 /* Debounce: accept a new level only after `threshold` consecutive samples of it. */
 struct debounce {
 	bool state;             /* debounced output */
@@ -69,7 +96,8 @@ static bool debounce_sample(struct debounce *d, bool raw, unsigned threshold)
 
 int main(void)
 {
-	uint32_t ip, net, scratch;
+	uint32_t ip, net, scratch, lo, hi;
+	struct cidr c[64];
 	struct debounce d = { 0 };
 	bool noisy[] = { 1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1 };
 	bool want[]  = { 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1 };
@@ -89,6 +117,17 @@ int main(void)
 	assert(!parse_ipv4("1..2.3", &scratch));
 	assert(!parse_ipv4("010.0.0.1", &scratch));    /* octal or decimal? refuse */
 	assert(parse_ipv4("10.0.0.0", &scratch) && scratch == 0x0A000000u);
+
+	/* 255.0.0.7 .. 255.0.0.16 -> 255.0.0.7/32, 255.0.0.8/29, 255.0.0.16/32 */
+	assert(parse_ipv4("255.0.0.7", &lo) && parse_ipv4("255.0.0.16", &hi));
+	assert(range_to_cidr(lo, hi, c, 64) == 3);
+	assert(c[0].net == lo && c[0].prefix == 32);
+	assert(c[1].net == lo + 1 && c[1].prefix == 29);
+	assert(c[2].net == hi && c[2].prefix == 32);
+	assert(range_to_cidr(0, UINT32_MAX, c, 64) == 1 && c[0].prefix == 0);
+	assert(range_to_cidr(0x0A000000u, 0x0A0000FFu, c, 64) == 1 && c[0].prefix == 24);
+	assert(range_to_cidr(1, UINT32_MAX - 1, c, 64) == 62);     /* the worst case */
+	assert(range_to_cidr(5, 4, c, 64) == 0);
 
 	for (unsigned i = 0; i < sizeof(noisy) / sizeof(noisy[0]); i++)
 		assert(debounce_sample(&d, noisy[i], 3) == want[i]);

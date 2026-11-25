@@ -32,7 +32,7 @@ test: all
 # entropy (e.g. 6.8 with vm.mmap_rnd_bits=32), so run the binaries with ASLR off.
 NOASLR := $(shell setarch $$(uname -m) -R true 2>/dev/null && echo setarch $$(uname -m) -R)
 TSAN_C   := spsc_ring blocking_queue fd_table log_ring
-TSAN_CPP := time_map crawler
+TSAN_CPP := time_map crawler work_queue
 
 tsan:
 	@mkdir -p build/tsan

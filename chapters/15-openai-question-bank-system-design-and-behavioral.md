@@ -1,13 +1,13 @@
 # Chapter 15: Behavioral, project deep dive, and a cloud-design fallback
 
-> **Why it matters:** Every loop has a behavioral round and a 45-minute past-project presentation; the project round is the one you're most likely to win. Cloud-scale design matters only if this team uses OpenAI's general loop: ask the recruiter. If the design round is device-focused, Chapter 12 is your preparation, not 15.1.
+> **Why it matters:** Every loop has a behavioral round and a 45-minute past-project presentation, and the project round is the one you're most likely to win. Cloud-scale design matters only if this team uses OpenAI's general loop (ask the recruiter); for a device-focused design round, prepare with Chapter 12, not 15.1.
 
 ## At a glance
 
 - **The 60-second pitch** names your boundary: "userspace core of GCP's KVM-based VMM, live migration including Local SSD, dirty tracking, downtime, VM lifecycle at fleet scale → I want that depth on a device where the OS is the product."
 - **The project deck** is 8 slides around Local SSD live migration: problem, constraints, architecture, your decisions, numbers, hardest bug, what you'd change, how it maps to a device OS.
-- **Interviewers push one layer below your slides.** For migration that means KVM's dirty tracking, precopy convergence and the ioctl boundary. Know it from the kernel side, not only the VMM side; short answers are in 15.3.
-- **Separate "I" from "we"** in every answer. They probe exactly what you did versus the team.
+- **Interviewers push one layer below your slides:** for migration, KVM's dirty tracking, precopy convergence and the ioctl boundary, from the kernel side. Short answers are in 15.3.
+- **Separate "I" from "we"** in every answer; they probe what you did versus the team.
 - **Six STAR stories, two minutes each, a number in every one**: hardest cross-boundary bug, disagreement won with data, regression caught, a time you were wrong, leading without authority, a hard deadline and what you cut.
 - **"You're a VMM person; can you do device kernel work?"** Overlap (kernel/user boundary, memory, latency) + evidence you're learning (this prep, code you wrote).
 - **Why OpenAI / AI risk:** one specific, sincere view. For devices: an assistant with a microphone and personal data needs strong isolation, on-device privacy defaults and verifiable updates.
@@ -16,7 +16,7 @@
 
 ## 15.1 If you get a cloud-style design prompt
 
-Reported prompts for OpenAI's general loop: Slack-style or ChatGPT-style chat, the OpenAI Playground, a job scheduler, payment processing, a streaming platform, and a GPU scheduler using credits ([Aced](https://www.aced.io/guides/openai-software-engineer-interview), [Exponent](https://www.tryexponent.com/blog/openai-system-design-interview), [IGotAnOffer](https://igotanoffer.com/en/advice/openai-interview-questions)). Graders reportedly look for the bottleneck as scale grows, production correctness (idempotency, retries, recovery), depth on anything you name, and the whole stack from UI sketch to schema. They won't tell you where to focus, so confirm scope early.
+Reported prompts for OpenAI's general loop: Slack-style or ChatGPT-style chat, the OpenAI Playground, a job scheduler, payment processing, a streaming platform, and a GPU scheduler using credits ([Aced](https://www.aced.io/guides/openai-software-engineer-interview), [Exponent](https://www.tryexponent.com/blog/openai-system-design-interview), [IGotAnOffer](https://igotanoffer.com/en/advice/openai-interview-questions)). Graders reportedly look for the bottleneck as scale grows, production correctness (idempotency, retries, recovery), depth on anything you name, and the whole stack from UI sketch to schema. Confirm scope early; they won't tell you where to focus.
 
 **The answer frame** (about 60 minutes):
 
@@ -61,7 +61,7 @@ Use it on the recruiter call and to open the behavioral round:
 
 ## 15.3 The project deep dive
 
-The 45-minute past-project presentation. Build it once, as 8–10 slides, around the Local SSD live-migration work, and present it in about 30 minutes, so the rest is questions. Interviewers probe the impact, the trade-offs, and exactly what you did versus the team.
+Build the 45-minute past-project presentation once, as 8–10 slides around the Local SSD live-migration work, and present it in about 30 minutes so the rest is questions. Interviewers probe the impact, the trade-offs, and exactly what you did versus the team.
 
 **Deck outline:**
 
@@ -89,9 +89,9 @@ The 45-minute past-project presentation. Build it once, as 8–10 slides, around
 - **What happens if migration fails halfway? Who owns the VM, and how do you roll back?**
   <details><summary>Answer</summary>Exactly one side runs the VM at any moment, and a handshake decides the switchover. Before it, the source keeps running and the destination is discarded: rollback is free. After it, the destination owns the VM. In post-copy there is no clean rollback, because neither host has all the memory; that is the main reason to prefer precopy when it converges.</details>
 - **What would change on a device?**
-  <details><summary>Answer</summary>There's no second host, but the same lifecycle problem appears in suspend/resume and in updates (Chapter 12.1): capture state consistently, switch over atomically, and always have a way back.</details>
+  <details><summary>Answer</summary>There's no second host, but the same lifecycle problem appears in suspend/resume and in updates (section 12.1): capture state consistently, switch over atomically, and always have a way back.</details>
 
-Prepare more detail and more trade-offs than the slides show, because interviewers push past the prepared material.
+Prepare more detail and trade-offs than the slides show; interviewers push past the prepared material.
 
 ## 15.4 Behavioral rounds
 
@@ -114,7 +114,7 @@ Prepare more detail and more trade-offs than the slides show, because interviewe
 - [ ] **Leading without authority:** driving a change across teams.
 - [ ] **Delivering under a hard deadline:** what you cut, and why.
 
-One story can answer several questions: the disagreement story usually also covers "conflict with a coworker" and "disagreed with your manager".
+One story can answer several questions: the disagreement story usually covers both "conflict with a coworker" and "disagreed with your manager".
 
 **Questions to have one honest answer for:**
 

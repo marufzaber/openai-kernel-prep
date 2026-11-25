@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="960" height="360" fill="#ffffff"/>
+  <text x="20" y="28" font-weight="bold">16 suspect commits between a known-good and a known-bad kernel</text>
+
+  <!-- commit row: i=0..16 at x=70+50*i -->
+  <line x1="70" y1="65" x2="870" y2="65" stroke="#999" stroke-width="2"/>
+  <g stroke="#555" stroke-width="1.5">
+    <circle cx="70" cy="65" r="11" fill="#7cc47f"/>
+    <circle cx="120" cy="65" r="9" fill="#fff"/><circle cx="170" cy="65" r="9" fill="#fff"/>
+    <circle cx="220" cy="65" r="9" fill="#fff"/><circle cx="270" cy="65" r="9" fill="#fff"/>
+    <circle cx="320" cy="65" r="9" fill="#fff"/><circle cx="370" cy="65" r="9" fill="#fff"/>
+    <circle cx="420" cy="65" r="9" fill="#fff"/><circle cx="470" cy="65" r="9" fill="#fff"/>
+    <circle cx="520" cy="65" r="11" fill="#ffd54f" stroke="#c0392b" stroke-width="3"/>
+    <circle cx="570" cy="65" r="9" fill="#fff"/><circle cx="620" cy="65" r="9" fill="#fff"/>
+    <circle cx="670" cy="65" r="9" fill="#fff"/><circle cx="720" cy="65" r="9" fill="#fff"/>
+    <circle cx="770" cy="65" r="9" fill="#fff"/><circle cx="820" cy="65" r="9" fill="#fff"/>
+    <circle cx="870" cy="65" r="11" fill="#ef7c6f"/>
+  </g>
+  <text x="70" y="98" text-anchor="middle" font-size="13">good</text>
+  <text x="870" y="98" text-anchor="middle" font-size="13">bad</text>
+  <text x="520" y="98" text-anchor="middle" font-size="13" font-weight="bold" fill="#c0392b">first bad</text>
+
+  <!-- steps: range bars and tested commit -->
+  <g font-size="13">
+    <text x="20" y="140" font-weight="bold">Step 1</text>
+    <rect x="70" y="128" width="800" height="16" fill="#e8eef8" stroke="#8aa"/>
+    <circle cx="470" cy="136" r="8" fill="#7cc47f" stroke="#333"/>
+    <text x="885" y="141">→ good</text>
+
+    <text x="20" y="185" font-weight="bold">Step 2</text>
+    <rect x="470" y="173" width="400" height="16" fill="#e8eef8" stroke="#8aa"/>
+    <circle cx="670" cy="181" r="8" fill="#ef7c6f" stroke="#333"/>
+    <text x="885" y="186">→ bad</text>
+
+    <text x="20" y="230" font-weight="bold">Step 3</text>
+    <rect x="470" y="218" width="200" height="16" fill="#e8eef8" stroke="#8aa"/>
+    <circle cx="570" cy="226" r="8" fill="#ef7c6f" stroke="#333"/>
+    <text x="885" y="231">→ bad</text>
+
+    <text x="20" y="275" font-weight="bold">Step 4</text>
+    <rect x="470" y="263" width="100" height="16" fill="#e8eef8" stroke="#8aa"/>
+    <circle cx="520" cy="271" r="8" fill="#ef7c6f" stroke="#333"/>
+    <text x="885" y="276">→ bad</text>
+  </g>
+  <line x1="520" y1="283" x2="520" y2="106" stroke="#c0392b" stroke-dasharray="4,3"/>
+
+  <g font-size="13">
+    <circle cx="80" cy="318" r="7" fill="#7cc47f" stroke="#333"/><text x="94" y="323">good</text>
+    <circle cx="160" cy="318" r="7" fill="#ef7c6f" stroke="#333"/><text x="174" y="323">bad</text>
+    <rect x="230" y="310" width="30" height="16" fill="#e8eef8" stroke="#8aa"/><text x="268" y="323">range still in doubt</text>
+  </g>
+  <text x="20" y="348" font-size="13" fill="#555">Each step halves the range: 4 builds and boots for 16 commits; about 14 for one release (12,000–15,000 commits).</text>
+</svg>
