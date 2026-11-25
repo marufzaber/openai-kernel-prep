@@ -43,6 +43,25 @@ flowchart LR
 
 The same toolkit covers the other prompts: a job scheduler is a jobs table + **leases** with heartbeats + **fencing tokens** so an expired worker can't commit, delivering at least once with idempotent jobs; a credits or payments system is an **append-only ledger** with idempotency keys and hold → capture → release (the coding question in section 13.5 is its in-memory core).
 
+**Prompts reported in 2026.** [InterviewLegend](https://interviewlegend.com/guides/openai) lists a cloud devbox and power-grid or smart-device telemetry among OpenAI's design prompts; metrics monitoring comes from a [PracHub](https://prachub.com/companies/openai) summary that couldn't be re-checked (the page needs JavaScript). Same frame; the key decisions for each:
+
+- **Smart-device telemetry and control** (also asked as a power-grid variant): millions of devices send readings and receive commands.
+  - *Uplink:* each device keeps one long-lived, authenticated connection (MQTT or WebSocket over TLS, per-device keys from manufacturing). Devices batch and compress readings, and buffer them locally while offline, with a cap and oldest-first drop.
+  - *Ingest:* gateways write to a log partitioned by device ID, then a time-series store keyed by (device, time), with downsampling for old data.
+  - *Commands:* desired state, not fire-and-forget. Store "desired" vs. "reported" state per device (a device shadow); the device reconciles on reconnect. Each command has an ID and an expiry, so a retry is idempotent and a stale "turn on" isn't applied hours later.
+  - *Failures:* a reconnect storm after an outage (jittered backoff, admission control at gateways); a bad command or firmware rollout (staged rollout by cohort, automatic halt on error-rate rise). For a grid: safety limits enforced on the device, so a cloud bug can't command something dangerous.
+  - *Your edge:* you know the device end. Say what the device does when the cloud is gone.
+- **Metrics monitoring** (a Prometheus/Datadog-style system):
+  - *Data:* a series = metric name + labels; points are (time, value). Cardinality (number of distinct label sets) is the real limit, not points per second; cap labels per metric.
+  - *Ingest and storage:* agents push or the server scrapes; write-ahead log plus in-memory head block, compressed chunks (delta-of-delta timestamps, XOR values) flushed to object storage; downsample old data.
+  - *Queries and alerts:* an inverted index from label to series; alert rules evaluated on a schedule, with "for 5 minutes" debouncing and deduplication before paging.
+  - *Failures:* the monitoring system must stay up when what it watches is down: run it separately, and alert on missing data ("absent"), not only on bad values.
+- **Cloud devbox** (on-demand development machines, like Codespaces):
+  - *Control plane:* create/start/stop/delete as a state machine per devbox, driven by a reconciler; the request returns quickly and the client polls or streams progress.
+  - *Fast start:* a warm pool of pre-booted VMs or microVMs, base images cached on hosts, the user's disk attached on assignment. Start time is the metric users feel.
+  - *Isolation and state:* one VM per devbox (containers alone are a weak boundary for untrusted code); the home directory on a persistent volume, everything else disposable; idle auto-stop to save cost.
+  - *Your edge:* this is your world: VM lifecycle, boot time, snapshots, noisy neighbours, and what happens to a devbox when its host must be drained.
+
 **"Now 100x" in four steps:**
 
 1. **Quantify** the new load: requests per second, storage per day, concurrent connections.
