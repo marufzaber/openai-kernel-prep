@@ -4,30 +4,47 @@
 
 ## At a glance
 
-**How a gated round works, and how to play it:**
+**How the round works.** You get one small problem and about an hour. Once your first version works, the interviewer adds a requirement: thread safety, a time limit, bad input, scale. Each stage is called a **gate**. A problem usually has about four gates, and clearing roughly **two** with clean, tested code is the reported bar ([Exponent](https://medium.com/exponent/what-its-actually-like-to-interview-at-openai-in-2026-03a646c9436c)). The round is mostly typing, so a working gate 1 early beats an elegant design late.
 
-- One problem grows through about **four gates**; clearing roughly **two** with clean code is the reported bar ([Exponent](https://medium.com/exponent/what-its-actually-like-to-interview-at-openai-in-2026-03a646c9436c)). The round is mostly typing, so a working gate 1 early beats an elegant design late.
-- Before coding, ask: sizes, time ordering, thread safety, what "invalid input" means. Each answer is a gate you've seen coming. Choose an API that can grow (default arguments or an options struct).
-- Write tests as you go (empty, one element, the edge the prompt hints at); interviewers grade test coverage. Inject the clock so tests control time.
-- After each gate, say the complexity and the failure behaviour, unprompted.
-- **2026 loops often add a debugging round:** inherited code with a planted bug (a job scheduler stuck in PENDING, a concurrency bug). Reproduce first, read the state machine, then fix with a test.
+**How to play it.**
 
-**The problems, the OS idea behind each (in brackets), and the trick to remember:**
+- **Ask before coding:** how big can inputs get, do calls arrive in time order, will several threads call it, what counts as invalid input. Each answer is a gate you've now seen coming. Shape the function signatures so they can grow (default arguments, or one "options" struct) without breaking earlier calls.
+- **Test as you go:** the empty case, one element, and the edge the prompt hints at. Interviewers grade test coverage. If the problem involves time, **inject the clock**: pass "now" in as a parameter instead of reading the system clock, so a test can jump forward an hour without sleeping.
+- **After each gate, say two things unprompted:** the cost in big-O terms, and what happens on failure (bad input, a crash, a lost message).
+- **2026 loops often add a debugging round:** you inherit code with a planted bug (a job scheduler stuck in "PENDING", a race between threads). Reproduce it first, read the states the code moves through, then fix it with a test that failed before.
 
-- **13.1 Time-based KV store** (versioned data, like snapshots): per key, a sorted map from timestamp to value. `get(k, t)` is `upper_bound(t)`, then step back one.
-- **13.2 Serialize a KV store** (parsing untrusted input): length-prefix every string (`3:abc`); nothing needs escaping; bounds-check every length.
-- **13.3 Resumable iterator** (a cursor that survives between calls): the state is just what finds the next element; skip empty rows inside `next()`.
-- **13.4 Spreadsheet** (dependency ordering, like an init system): a new reference inside the cell's downstream set is a cycle; otherwise recompute that set in topological order.
-- **13.5 Expiring GPU credits** (quotas and deadline-ordered timers): a min-heap by expiry. Expire lazily before each call; spend from the soonest-expiring grant.
-- **13.6 `cd` with symlinks** (path name resolution): normalize with a stack, then replace the longest linked prefix again and again. Stop on a repeated path or after 40 links.
-- **13.7 In-memory database** (an interface that grows without breaking callers): filter on all conditions, then one `stable_sort` with a comparator that walks the order-by list.
-- **13.8 Multithreaded crawler** (a worker pool and knowing when it's drained): queue and visited set under one mutex. Finished = queue empty **and** no worker mid-fetch.
-- **13.9 Count nodes in a tree of machines** (aggregating up a tree): the request goes down, sums come up. Each node counts the replies it's still waiting for.
-- **13.10 Bits, addresses and inputs (C)** (registers, network masks, noisy hardware): reverse bits in five mask-and-swap steps; CIDR is `(ip & mask) == (net & mask)` with `/0` special-cased; a range splits into blocks aligned at the lowest set bit; debounce needs N agreeing samples.
-- **13.11 Fault-tolerant work queue** (leases, like a driver's command timeout): each hand-out is a lease with a deadline and a fresh token. Expired leases are retried, reports with an old token rejected, repeat failures dead-lettered.
-- **Dependency version check:** also on the recurring list; it's in section 16.5.
+**The eleven problems, each with the OS idea it secretly tests.** Every section first explains that OS idea in plain words, then the trick, then the code.
+
+- **13.1 Time-based key-value store.** Keep every old value with its timestamp instead of overwriting, and answer "what was the value at time t?". OS idea: **versioning**, like filesystem snapshots. Trick: a sorted map per key; find the first entry after t and step back one.
+- **13.2 Serialize a key-value store.** Turn a map into bytes and back, where keys may contain any byte. OS idea: every OS boundary **parses bytes it can't trust**. Trick: write each string's length before it (`3:abc`), so nothing needs escaping, and check every length against the bytes that remain.
+- **13.3 Resumable iterator.** A cursor a caller can save and restore. OS idea: reading a huge directory a chunk at a time. Trick: the saved state is just what finds the next element, and empty rows are skipped inside `next()`.
+- **13.4 Spreadsheet.** Cells depend on other cells. OS idea: **dependency ordering**, like a boot sequence starting services after what they need. Trick: recompute the changed cell's dependents in an order where each comes after its inputs, and reject a change that would make a loop.
+- **13.5 Expiring GPU credits.** Grants of credit that expire. OS idea: **resource quotas** plus **timers** sorted by deadline. Trick: keep grants in a heap ordered by expiry; spend the soonest-expiring first.
+- **13.6 `cd` with symlinks.** Compute the directory you end up in. OS idea: **path name resolution**, including links that point elsewhere. Trick: normalise with a stack, replace the longest linked prefix, repeat, and stop on a loop.
+- **13.7 In-memory database.** A table you can filter and sort, gaining features each gate. OS idea: **interfaces that grow without breaking callers**. Trick: filter, then one stable sort with a comparator that walks the sort keys.
+- **13.8 Multithreaded crawler.** Many threads fetch pages from a shared queue. OS idea: a **worker pool** and knowing when it's truly finished. Trick: finished means the queue is empty *and* no worker is mid-fetch.
+- **13.9 Count nodes in a tree of machines.** Machines can only message neighbours. OS idea: **combining answers up a tree**. Trick: the request goes down, sums come up, and each node counts the replies it still awaits.
+- **13.10 Bits, addresses and inputs (C).** Reverse bits, match network addresses, filter a bouncing button. OS idea: hardware registers, network rules and noisy devices.
+- **13.11 Fault-tolerant work queue.** Workers can crash silently. OS idea: a **lease**, a loan with a deadline, like a driver's command timeout. Trick: every hand-out gets a deadline and a fresh token; expired leases are retried; reports with an old token are ignored.
+- **Dependency version check** is also on the recurring list; it's in section 16.5.
 
 Solutions 13.1–13.9 and 13.11 are C++17, because these problems are string- and map-heavy. Ask the recruiter which languages the team accepts. The LRU cache, bounded blocking queue and malloc questions are in Chapter 11.
+
+### Key terms
+
+- **Gate** — one stage of a gated coding round: a requirement added once the previous one works.
+- **Big-O / amortized** — how cost grows with input size. "Amortized O(1)" means an occasional step is expensive but the average over many calls is constant.
+- **Inject the clock** — pass the current time in as an argument so tests control time.
+- **Lock (mutex)** — a guard only one thread can hold at a time; others wait. A **reader-writer lock** lets many readers in together, or one writer alone.
+- **Sorted map** — a container (C++ `std::map`) that keeps keys in order, so "the first key after t" is a fast search.
+- **Heap (priority queue)** — a container that always hands you its smallest item next in O(log n).
+- **Stable sort** — a sort that keeps items which compare equal in their original order.
+- **Untrusted input** — bytes written by someone who might be buggy or hostile. The reader must check everything.
+- **Dependency graph / topological order** — "A must happen before B" arrows; an order that respects every arrow.
+- **Symbolic link (symlink)** — a file whose content is another path; opening it opens that path instead.
+- **Worker pool** — a fixed set of threads that take jobs from a shared queue.
+- **Lease** — permission to hold a task for a limited time; if not renewed or finished by the deadline, the task is taken back.
+- **Idempotent** — safe to do twice: running it again changes nothing further.
 
 ## 13.1 Time-based key-value store
 
@@ -35,9 +52,17 @@ Solutions 13.1–13.9 and 13.11 are C++17, because these problems are string- an
 
 **Prompt and gates.** (1) `set(key, value, timestamp)` and `get(key, timestamp)`, which returns the value current at that time; (2) thread safety and locking strategies; (3) real clock time; (4) a `get` for a future timestamp.
 
-**The OS idea.** "What was the value at time *t*?" is **versioning**: keep old values instead of overwriting them, as databases (MVCC) and snapshotting filesystems do. The locking gate is the classic OS ladder: one lock, a reader-writer lock, then a lock per hash bucket.
+**The OS idea: versioning.** **Versioning** means keeping old values instead of overwriting them, so you can ask "what was it at time t?". It exists because overwriting loses history: a backup taken at 3 pm, or a reader who started before an update, needs the old value. Filesystems with **snapshots** (a frozen read-only view of the whole filesystem at one moment) and databases with **MVCC** (multi-version concurrency control: each transaction reads the versions that existed when it started) both work this way.
 
-**Key idea.** Per key, keep a map from timestamp to value, sorted by timestamp. The value current at `t` is the last entry at or before `t`: `upper_bound(t)` finds the first entry strictly after `t`; step back one.
+The locking gate is the classic OS ladder for shared tables, cheapest first:
+
+1. **One lock** around the whole store. Simple; every caller waits for every other.
+2. **A reader-writer lock.** Any number of `get`s run together; a `set` waits for them and runs alone.
+3. **A lock per bucket (or shard).** Split the keys into, say, 64 groups by hash, each with its own lock. Two callers now wait for each other only if their keys hash to the same group, roughly 1 time in 64 for random keys.
+
+**Key idea.** Per key, keep a map from timestamp to value, sorted by timestamp. The value current at `t` is the last entry at or before `t`. `upper_bound(t)` (the C++ search for the first entry strictly *after* `t`) finds where to stop; step back one.
+
+**Following one example.** Key `"k"` was set to `v10` at time 10, `v15` at 15, `v20` at 20.
 
 ```text
 "k" -> std::map { 10: "v10", 15: "v15", 20: "v20" }
@@ -48,11 +73,11 @@ get("k", 5):  upper_bound(5)  -> 10 == begin()        => nothing at or before 5
 
 *The step back from `begin()` is the edge case: there's no earlier entry, so return nothing.*
 
-**Complexity.** O(log n) per call in the versions of that key. If timestamps only increase, a vector with binary search appends in O(1) and is friendlier to the cache.
+**Complexity.** O(log n) per call in the versions of that key, because `std::map` is a balanced tree whose height is about log₂(n). If timestamps only increase, a vector works better: each new entry goes at the end, O(1), and binary search still finds `t`. It's also friendlier to the CPU cache, because the entries sit next to each other in memory, while a tree's nodes are scattered and each step down may miss the cache.
 
 ### In Linux
 
-Big kernel hash tables scale the same way: a lock per bucket (or RCU readers) instead of one global lock.
+Big kernel hash tables (the one that finds a cached file name, for example) scale the same way: a lock per bucket, or **RCU** (read-copy-update: readers take no lock at all, and a writer publishes a new version and frees the old one only after every reader that might still see it has finished; section 2.8) instead of one global lock.
 
 ### Code and follow-ups
 
@@ -117,9 +142,9 @@ int main() {
 }
 ```
 
-- **Locking ladder:** one mutex; then a reader-writer lock (shown), so `get`s run in parallel; then a lock per hash shard. Move up a step only when measurements show contention.
-- **Real timestamps:** inject the clock so tests control time. To keep timestamps strictly increasing, store `max(now, last + 1)`.
-- **Future timestamp:** `get(k, 20)` at time 10 returns today's latest, and later returns a value set at 15. That falls out of this design if results aren't cached.
+- **Locking ladder:** one mutex; then a reader-writer lock (shown), so `get`s run in parallel; then a lock per hash shard. Move up a step only when measurements show threads waiting on the lock.
+- **Real timestamps:** inject the clock so tests control time. Two `set`s in the same clock tick would collide, so store `max(now, last + 1)` to keep timestamps strictly increasing.
+- **Future timestamp:** `get(k, 20)` asked at time 10 returns today's latest value, and asked again later returns a value set at 15. That falls out of this design as long as results aren't cached.
 
 ## 13.2 Serialize a key-value store
 
@@ -127,9 +152,11 @@ int main() {
 
 **Prompt and gates.** (1) `serialize` and `deserialize` a string-to-string map whose keys and values may contain *any* bytes, including your delimiter, without a library such as JSON; (2) reject malformed input; (3) persist to disk and recover after a crash; (4) split into size-capped files, then add thread safety. A 2026 report has exactly these gates ([PracHub](https://prachub.com/companies/openai)).
 
-**The OS idea.** Every OS boundary is a parser for bytes someone else wrote: system-call structs, packets, file formats, IPC messages. The reader must not trust the writer. Length-prefixed fields are how binary protocols avoid escaping.
+**The OS idea: parsing untrusted bytes.** Every OS boundary is a parser for bytes someone else wrote: the arguments to a system call, a network packet, a file on a USB stick, a message from another process. The writer may be buggy or hostile, so the reader must never trust a length or offset it reads; one unchecked length is how a buffer overflow becomes a security hole. You know this from the VMM side: a guest writes virtqueue descriptors (address, length, flags) into shared memory, and your device emulation must check every one before using it.
 
-**Key idea.** Write each string as `<length>:<bytes>`. The reader takes the length, then copies exactly that many bytes, so it never searches the payload for a delimiter.
+**Why length prefixes.** The naive format is "key=value;key=value". But keys may contain `=` and `;`, so you'd need **escaping** (writing `\;` for a literal `;`, then `\\` for a literal backslash), which is fiddly and easy to get wrong. Binary protocols avoid it by writing each field's length first: the reader knows how many bytes to take before it reads them, so it never searches the payload for a delimiter.
+
+**Key idea.** Write each string as `<length>:<bytes>`.
 
 ```text
 {"ab": "c", "x:y": ""}   ->   2:ab1:c3:x:y0:
@@ -138,13 +165,19 @@ int main() {
 
 *The colon inside `x:y` is harmless: the reader already knows it needs 3 bytes.*
 
-**Treat the input as untrusted** (like guest-written virtqueue descriptors in your VMM): each length must be all digits, not overflow while parsed, and fit in the bytes that remain. A truncated or hostile file raises an error, never reads out of bounds.
+**How the reader stays safe, step by step.** For each field:
+
+1. Read digits up to the `:`. Reject anything that isn't a digit, and reject a number that overflows while you build it (a hostile file can say `99999999999999999999:`).
+2. Check the length fits in the bytes that remain. If not, the file is truncated or lying: return an error.
+3. Copy exactly that many bytes and move on.
+
+A truncated or hostile file raises an error, never reads out of bounds.
 
 **Complexity.** Both directions are O(total bytes).
 
 ### In Linux
 
-Netlink sockets carry type-length-value attributes for the same reason ([netlink intro](https://docs.kernel.org/userspace-api/netlink/intro.html)).
+**Netlink** is the socket-based protocol programs use to configure the kernel's networking (it's what the `ip` command speaks). Its messages are built from **type-length-value** attributes: a type number, a length, then that many bytes, for exactly this reason ([netlink intro](https://docs.kernel.org/userspace-api/netlink/intro.html)).
 
 ### Code and follow-ups
 
@@ -220,9 +253,9 @@ int main() {
 }
 ```
 
-- **Persisting safely:** write a temporary file, `fsync` it, `rename` it over the old one, then `fsync` the directory. A crash leaves the old file or the new one, never a mix (section 16.3 and Chapter 17 explain each step).
-- **Size-capped shards:** cut the byte stream into files of N bytes and let records span files; a small manifest, itself replaced atomically, lists the shards in order.
-- **Versioning:** add a version byte and a checksum if the format will outlive the code that wrote it.
+- **Persisting safely:** a crash in the middle of overwriting a file leaves half old, half new. So write a temporary file, `fsync` it (wait until the data is really on the storage device), `rename` it over the old one (an atomic swap of names), then `fsync` the directory (so the rename itself is on disk). A crash leaves the old file or the new one, never a mix. Section 16.3 walks through each step, and Chapter 17 explains why the OS needs all four.
+- **Size-capped shards:** cut the byte stream into files of N bytes and let records span files. A small **manifest** file lists the shards in order, and is itself replaced atomically as above.
+- **Versioning:** add a version byte and a checksum (a number computed from the bytes, which changes if any byte is damaged) if the format will outlive the code that wrote it.
 
 ## 13.3 Resumable iterator
 
@@ -230,9 +263,11 @@ int main() {
 
 **Prompt and gates.** (1) An iterator with `next()`, `get_state()` and `set_state()`, so a caller can checkpoint and resume; (2) over a list of lists; (3) over a chain of files; (4) asynchronous. The reported advice is to write the tests first.
 
-**The OS idea.** An OS often hands out a **cursor** that must stay valid between calls: reading a large directory in chunks, or a `/proc` file a page at a time. The cursor must describe what the caller has consumed, in a form that works even if nothing else is remembered.
+**The OS idea: a cursor that survives between calls.** A **cursor** is a small value that marks "how far you've got" through a collection. An OS hands them out because big collections can't be returned in one call: a directory with a million files is read a few hundred entries per system call, and a `/proc` file (a text file the kernel generates on the fly, such as `/proc/meminfo`) is produced a page at a time. Between calls the program may do anything, and the collection may change, so the cursor must describe what the caller has already consumed in a form that works with nothing else remembered.
 
-**Key idea.** The state is the smallest value that finds the next element: an index for a list, `(row, column)` for a 2D list. The trap is empty inner lists. Skip them **inside `next()`**, and every state you hand out is valid, including one just past the end of a row.
+**Key idea.** The state is the smallest value that finds the next element: an index for a list, `(row, column)` for a list of lists. The trap is empty inner lists. Skip them **inside `next()`**, and every state you hand out is valid, including one just past the end of a row.
+
+**Following one example.** Rows `[[1, 2], [], [3]]`. After returning 2, the state is `(0, 2)`: past the end of row 0. That's fine. The next `next()` sees column 2 is past row 0, moves to row 1, sees it's empty, moves to row 2, and returns 3. If you had skipped ahead eagerly after returning 2, the state would be `(2, 0)`, and the code that saves state would need to know about skipping too.
 
 ![Figure 13.1: Iterator2D state while walking rows with empty rows in between](../figures/fig-13-1-iterator-state.svg)
 
@@ -242,7 +277,9 @@ int main() {
 
 ### In Linux
 
-`getdents()` returns directory entries in chunks, continuing from the file position. `/proc` files are written as `seq_file` iterators (start, next, show, stop, resumed from a position) ([seq_file](https://docs.kernel.org/filesystems/seq_file.html)).
+**`getdents()`** is the system call behind `readdir()`: it fills a buffer with as many directory entries as fit and advances the open directory's position, so the next call continues where this one stopped. The position is the cursor.
+
+**`seq_file`** is the kernel helper most `/proc` files are written with. A driver supplies four callbacks: `start` (find the element at a position), `next` (advance), `show` (print one element) and `stop` (release any lock). The helper calls them to fill one page at a time and resumes from a position on the next `read` ([seq_file](https://docs.kernel.org/filesystems/seq_file.html)): this problem's design.
 
 ### Code and follow-ups
 
@@ -331,10 +368,10 @@ int main() {
 }
 ```
 
-- **The test that matters:** from every position, save the state, drain, restore, and check you get the same suffix. The listing does this.
-- **Multi-file:** the state is (file index, the inner iterator's state). Keep the inner state opaque.
-- **Async:** `next()` becomes awaitable and can prefetch, but the state describes only what the caller has *consumed*, not what was prefetched.
-- **Lifetime:** these iterators reference the container; built from a temporary, they dangle.
+- **The test that matters:** from every position, save the state, drain the iterator, restore the state, and check you get the same suffix again. The listing does this.
+- **Multi-file:** the state is (file index, the inner iterator's state). Keep the inner state opaque, so the outer iterator doesn't depend on how the inner one works.
+- **Async:** `next()` becomes awaitable and can prefetch ahead, but the state describes only what the caller has *consumed*, not what was prefetched.
+- **Lifetime:** these iterators point into the container; built from a temporary container, they **dangle** (point at freed memory).
 
 ## 13.4 Spreadsheet with formulas
 
@@ -342,13 +379,15 @@ int main() {
 
 **Prompt and gates.** (1) `set_cell` and `get_cell`, where a cell holds a number or a formula such as `=A1+B2`, computed on read; (2) O(1) reads by updating dependents on write; (3) reject circular references; (4) more operators or ranges.
 
-**The OS idea.** "After the things it depends on" is a **dependency graph** processed in **topological order**: an init system starting services, `make`, suspend ordering of devices. A cycle is an error to report, not loop on.
+**The OS idea: dependency ordering.** A **dependency graph** is a set of things with arrows meaning "this must happen before that". A **topological order** is any order that respects every arrow. An OS meets this constantly: at boot, a service starts only after the services it needs; when the device suspends, a device powers down before the bus it sits on, and powers up after it. `make` rebuilds a file only after its inputs. A **cycle** (A needs B, B needs A) has no valid order, so it's an error to report, not something to loop on.
 
 **Key idea.** An edge `A1 → A3` means "A3 reads A1". Keep edges both ways: what each cell reads (`refs_`) and who reads it (`users_`). On `set(cell)`:
 
-1. Collect `cell` and everything downstream of it, in **topological order** (each cell after everything it reads).
-2. If a new reference is in that set, it already depends on `cell`: the write would close a cycle. Reject it before changing anything.
+1. Collect `cell` and everything **downstream** of it (cells that read it, cells that read those, and so on), in topological order: each cell after everything it reads.
+2. If any of the new formula's references is in that set, it already depends on `cell`: the write would close a cycle. Reject it before changing anything.
 3. Otherwise swap in the new edges and recompute the set in order.
+
+**Following one example.** A1 changes from 1 to 10. A3 = A1+A2, A4 = A3+A2, A5 = A3+A4, B1 sums A1..A5. A2 doesn't read A1, so it's untouched.
 
 ```mermaid
 flowchart LR
@@ -368,15 +407,17 @@ flowchart LR
 
 *Figure 13.2: changing A1 affects the orange cells. Topological order recomputes A5 only after both A3 and A4, so it never sees a stale input. Setting A1 to `=B1` is a cycle, because B1 is already in A1's downstream set.*
 
-**Why topological order:** a cell reading two changed cells must be recomputed after both; reversed DFS post-order guarantees it.
+**Why topological order:** if you recomputed A5 before A4, A5 would use A4's old value. To get the order, run a depth-first search from the changed cell along "who reads me" edges, and append each cell to a list only *after* you've finished visiting all of its readers. Every cell then lands in the list after everything that depends on it, so reversing the list puts every cell before its readers, which is exactly "after its inputs".
 
-**Check downstream, not upstream.** Walking upstream from the new references is correct but costs the whole upstream graph, so building a 10,000-cell chain becomes quadratic. The downstream set is needed for the recompute anyway, so checking against it is free.
+**Check downstream, not upstream.** Walking upstream from the new references ("does anything A1 will read eventually read A1?") is also correct, but it costs the whole upstream graph. Building a chain A2 = A1, A3 = A2, …, each new cell's check walks every cell before it: 1 + 2 + … + 10,000 ≈ 50 million steps for a 10,000-cell chain, which is quadratic. The downstream set is needed for the recompute anyway, so checking against it is free.
 
 **Complexity.** `get` is O(1). `set` is linear in the affected cells and their edges.
 
 ### In Linux
 
-systemd orders units by `After=`/`Requires=`; device links make the PM core suspend a consumer before its supplier and resume it after ([device links](https://docs.kernel.org/driver-api/device_link.html)).
+**systemd** is the first user-space program on most Linux systems; it starts every other service. Each service declares `After=` (start me after these) and `Requires=` (I can't run without these), and systemd orders startup by them.
+
+**Device links** are the kernel's way to record "device A (the consumer) depends on device B (the supplier)", for example a camera sensor that needs a clock chip. The **PM core** (the kernel code that runs suspend and resume) uses them to suspend the consumer before its supplier and resume it after ([device links](https://docs.kernel.org/driver-api/device_link.html)).
 
 ### Code and follow-ups
 
@@ -500,8 +541,8 @@ int main() {
 ```
 
 - **Gate 1 version:** store formulas and evaluate recursively on `get`, with a "visiting" set to catch cycles. Simpler, and the right first answer.
-- **Recursion depth:** `topo_from` recurses once per cell in a chain (about 30,000 overflow an 8 MB stack under AddressSanitizer); use an explicit stack or Kahn's algorithm.
-- **Operators and ranges:** a small recursive-descent parser; `SUM(A1:A9)` expands to a list of references.
+- **Recursion depth:** `topo_from` recurses once per cell in a chain, and each level uses a stack frame, so a long enough chain overflows the stack (about 30,000 cells overflow an 8 MB stack under AddressSanitizer, which makes frames bigger). Use an explicit stack, or **Kahn's algorithm**: repeatedly take a cell none of whose inputs are still pending.
+- **Operators and ranges:** a small **recursive-descent parser** (one function per grammar rule, calling each other); `SUM(A1:A9)` expands to a list of references.
 - **Batching:** apply many writes, then recompute the union of their downstream sets once.
 
 ## 13.5 GPU credits that expire
@@ -510,9 +551,15 @@ int main() {
 
 **Prompt and gates.** (1) `add(time, amount, expires)` grants credits, and `cost(time, amount)` deducts them if enough unexpired credit exists, all or nothing; (2) credits expire automatically; (3) events arrive out of order; (4) many customers. It's the most often reported OpenAI coding question ([Hack2Hire](https://www.hack2hire.com/blog/openai-interview-process-rounds-format-timeline-2026)).
 
-**The OS idea.** **Resource accounting** (a balance, like a CPU quota) plus **deadline-ordered timers** (always act on whatever expires soonest, so keep them in a priority queue).
+**The OS idea: quotas and deadline-ordered timers.** Two OS ideas meet here.
 
-**Key idea.** Keep the grants in a **min-heap ordered by expiry**, plus a running balance. Before any operation, pop expired grants and subtract what was left in them. To spend, take from the grant that expires soonest: it's about to vanish, so using it loses the customer the least.
+- **Resource accounting** is the OS keeping a balance per user: "this group of processes may use 200 ms of CPU every second", or "this app may use 2 GB of memory". It exists so one consumer can't starve the others.
+- **Timers** are "do X at time T" requests. An OS may have thousands pending, and it only ever needs the *soonest* one, to program the hardware timer to fire then. So it keeps them in a structure ordered by deadline, where the minimum is always at hand.
+
+**Key idea.** Keep the grants in a **min-heap ordered by expiry** (a heap always gives you its smallest item in O(log n)), plus a running balance.
+
+1. **Before any operation, expire lazily:** while the top grant's expiry is at or before `now`, pop it and subtract what was left in it from the balance. Nothing runs in the background; expiry happens when someone looks. That's enough because nobody can observe the balance except through a call, and every call expires first.
+2. **To spend,** check the balance first (all or nothing). Then take from the grant on top, the one that expires soonest: it's about to vanish, so using it loses the customer the least. Pop grants as they're used up; put back the last one if it's only partly used.
 
 ![Figure 13.3: spending from the grant that expires soonest](../figures/fig-13-3-credits-timeline.svg)
 
@@ -520,11 +567,11 @@ int main() {
 
 **Edge cases.** A negative `cost` is refused: it would mint credit with no grant behind it. A grant with `expires <= now` is ignored.
 
-**Complexity.** Each grant is pushed once and popped for good once; a `cost` call puts back at most one partly used grant. O(log n) amortized per operation.
+**Complexity.** Each heap push or pop is O(log n). Each grant is pushed once and popped for good once; a `cost` call may pop many grants, but it puts back at most one partly used one. So the total heap work over all calls is about two operations per grant plus one per call: O(log n) amortized per operation.
 
 ### In Linux
 
-High-resolution timers are kept in a time-ordered red-black tree, so the next one to fire is always at hand: the job the min-heap does here ([hrtimers](https://docs.kernel.org/timers/hrtimers.html)).
+**hrtimers** (high-resolution timers) are the kernel's precise "call this function at time T" mechanism, used for `nanosleep`, timeouts and the scheduler tick. Pending hrtimers are kept in a **red-black tree** (a self-balancing sorted tree) ordered by expiry, with the earliest cached, so the next one to fire is always at hand: the job the min-heap does here ([hrtimers](https://docs.kernel.org/timers/hrtimers.html)).
 
 ### Code and follow-ups
 
@@ -610,9 +657,9 @@ int main() {
 }
 ```
 
-- **Time order:** this version assumes calls arrive in time order. If events can arrive out of order (reported in 2026), keep every event sorted by time and answer a query by replaying up to that time, O(n) per query; add periodic snapshots if queries are frequent.
+- **Time order:** this version assumes calls arrive in time order. If events can arrive out of order (reported in 2026), keep every event sorted by time and answer a query by replaying up to that time, O(n) per query; add periodic snapshots of the balance if queries are frequent.
 - **Which credits first?** Soonest-to-expire favours the customer; some reports say oldest-granted. Ask; it changes only the heap's key.
-- **Many customers:** a map from customer to `Credits`, a lock per customer. Integers for money, never floats.
+- **Many customers:** a map from customer to `Credits`, a lock per customer. Integers for money, never floats (floats can't represent 0.1 exactly, so balances drift).
 
 ## 13.6 `cd` with symbolic links
 
@@ -620,18 +667,20 @@ int main() {
 
 **Prompt and gates.** (1) `cd(current, target)` returns the new absolute path, handling `.`, `..`, absolute targets and repeated slashes, with going above `/` an error; (2) `~` is the home directory; (3) a symlink table where the longest matching link wins and links chain; (4) a link cycle is an error.
 
-**The OS idea.** **Path name resolution**: the OS walks one component at a time, handles `.` and `..`, and follows symbolic links, with a hop limit so a link cycle can't hang the kernel.
+**The OS idea: path name resolution.** Every `open("/a/b/c")` makes the OS turn a string into a file. It walks one **component** (the part between slashes) at a time: start at `/`, find `a` in it, find `b` in that, and so on. `.` means "stay here" and `..` means "go to the parent". A **symbolic link** is a special file whose content is another path; when the walk reaches one, it continues from the path the link names. Links can point at other links, and can form loops (`/a → /b`, `/b → /a`), so the OS caps how many it follows; otherwise one bad link would hang the system call forever.
 
 **Key idea.** Three small functions:
 
-1. **Join:** an absolute target replaces the current directory; `~` becomes home; otherwise append.
-2. **Normalize** with a stack: split on `/`, skip empty parts and `.`, pop on `..` (error if empty), push anything else.
-3. **Resolve links:** find the longest prefix in the link table (whole path first, then each parent), replace it with the target, normalize, and repeat until no link applies.
+1. **Join:** an absolute target (starting with `/`) replaces the current directory; `~` becomes home; otherwise append the target to the current directory.
+2. **Normalise** with a stack: split on `/`, skip empty parts (from `//`) and `.`, pop on `..` (error if the stack is already empty: that's above `/`), push anything else.
+3. **Resolve links:** find the longest prefix of the path that is in the link table (try the whole path first, then each parent), replace it with the link's target, normalise, and repeat until no link applies.
+
+**Following one example.** Links: `/foo/bar → /abc`, `/abc → /bcd`, `/bcd/baz → /xyz`.
 
 ```mermaid
 flowchart TD
     S["cd('/foo/bar', 'baz')"] --> J["join: /foo/bar/baz"]
-    J --> N["normalize: /foo/bar/baz"]
+    J --> N["normalise: /foo/bar/baz"]
     N --> L1["longest link: /foo/bar → /abc<br/>path = /abc/baz"]
     L1 --> L2["longest link: /abc → /bcd<br/>path = /bcd/baz"]
     L2 --> L3["longest link: /bcd/baz → /xyz<br/>path = /xyz"]
@@ -640,13 +689,13 @@ flowchart TD
 
 *Figure 13.4: each step replaces the longest linked prefix and keeps the rest. The loop stops when nothing matches, when a path repeats (a cycle), or after 40 links.*
 
-**Two ways to loop forever.** A cycle (`/a → /b`, `/b → /a`) repeats a path, so a `seen` set catches it. A link that grows the path (`/a → /a/b`) never repeats, so also stop after 40 links.
+**Two ways to loop forever.** A cycle (`/a → /b`, `/b → /a`) repeats a path, so a `seen` set catches it. A link that grows the path (`/a → /a/b` gives `/a/b`, then `/a/b/b`, then `/a/b/b/b`, …) never repeats, so the `seen` set never fires; only a hop limit stops it. Use 40, the same limit Linux uses.
 
 **Complexity.** Each step tries O(depth) prefixes, each a map lookup on a string of length O(L); at most 40 steps.
 
 ### In Linux
 
-Path walk returns `ELOOP` ("too many symbolic links") after 40 links ([path-lookup](https://docs.kernel.org/filesystems/path-lookup.html)).
+The kernel's path walk (documented in [path-lookup](https://docs.kernel.org/filesystems/path-lookup.html)) follows at most 40 symbolic links in one lookup, then fails the system call with `ELOOP`, the error code whose message is "Too many levels of symbolic links".
 
 ### Code and follow-ups
 
@@ -738,9 +787,9 @@ int main() {
 }
 ```
 
-- **Clarify the semantics.** The reported examples apply links to the already-normalized path. A real kernel resolves links component by component, so `..` after a symlink means the parent of the link's *target*. Say this unprompted.
-- **Relative link targets:** treated as absolute here; a real one is resolved from the link's directory.
-- **Faster prefix matching:** a trie keyed by path component finds the longest linked prefix in one walk.
+- **Clarify the semantics.** The reported examples apply links to the already-normalised path. A real kernel resolves links component by component as it walks, so `..` after a symlink means the parent of the link's *target*, not of the link. Say this unprompted.
+- **Relative link targets:** treated as absolute here; a real one is resolved from the directory containing the link.
+- **Faster prefix matching:** a **trie** (a tree with one level per path component) finds the longest linked prefix in one walk.
 
 ## 13.7 In-memory database
 
@@ -748,9 +797,9 @@ int main() {
 
 **Prompt and gates.** (1) Create a table from column names and insert rows; (2) `select` with ANDed conditions using `=`, `<` and `>`; (3) order by one column; (4) order by several columns, each ascending or descending. No SQL parsing, and no gate may break earlier calls.
 
-**The OS idea.** The graded skill is **interface evolution**: each gate adds capability without breaking earlier callers, the rule every OS interface lives by (section 3.4).
+**The OS idea: interfaces that grow without breaking callers.** The graded skill is **interface evolution**. An OS can never change a system call in a way that breaks programs already written against it: those programs are on millions of devices and won't be recompiled. So every OS interface is designed to grow: new optional fields, flags that default to "old behaviour". Here, gate 1's calls must still compile and behave the same at gate 4 (section 3.4 covers this for kernel interfaces).
 
-**Key idea.** A row is a map from column to value. `select` keeps rows that pass every condition, then does one **stable sort** with a comparator that walks the order-by list. Stability keeps insertion order among full ties.
+**Key idea.** A row is a map from column name to value. `select` keeps rows that pass every condition, then does one **stable sort** with a comparator that walks the order-by list: compare on the first key, and only if that ties, on the second, and so on. That single comparator handles any number of keys, which is why gate 4 doesn't need new sorting code. A sort is **stable** if items that compare equal keep their original order, so rows tied on every key stay in insertion order, and the output is the same every run.
 
 ```text
 order_by = [score desc, age asc]
@@ -763,7 +812,7 @@ order_by = [score desc, age asc]
 
 ### In Linux
 
-New system calls ship with a flags argument or a size-versioned struct so they can grow: `openat2()` takes a `struct open_how` plus its size ([openat2(2)](https://man7.org/linux/man-pages/man2/openat2.2.html)).
+New system calls are designed to grow. **`openat2()`** is a newer form of `open` that takes a pointer to a **`struct open_how`** plus that struct's size. A later kernel can add fields to the end; it tells versions apart by the size the program passed, and refuses non-zero values in fields it doesn't know ([openat2(2)](https://man7.org/linux/man-pages/man2/openat2.2.html)). Default arguments or an options struct do the same job in your C++ API.
 
 ### Code and follow-ups
 
@@ -848,8 +897,8 @@ int main() {
 ```
 
 - **API evolution** is what the interviewer watches: default arguments (or an options struct) keep gate 1's calls compiling at gate 4.
-- **Indexes:** a hash index per column for equality, a sorted index for ranges.
-- **OR conditions:** a small expression tree.
+- **Indexes:** a hash index per column makes equality lookups O(1); a sorted index serves ranges.
+- **OR conditions:** a small expression tree (AND and OR nodes over condition leaves).
 
 ## 13.8 Multithreaded web crawler
 
@@ -857,9 +906,9 @@ int main() {
 
 **Prompt and gates.** (1) Crawl from a seed URL; (2) with several threads; (3) fetch each URL at most once and survive failed fetches; (4) stop cleanly when there's nothing left, then rate-limit.
 
-**The OS idea.** A **worker pool** on a shared queue, and **drain detection**: the pool is idle only when the queue is empty *and* no worker is running a job, because a running job can queue more.
+**The OS idea: a worker pool, and knowing when it's drained.** A **worker pool** is a fixed set of threads that take jobs from one shared queue. OSes use them everywhere: to run deferred driver work, to do disk I/O for many callers. The subtle part is **drain detection**: knowing the pool is truly finished. "The queue is empty" isn't enough, because a worker in the middle of a job can still add new jobs. The pool is drained only when the queue is empty **and** no worker is running a job.
 
-**Key idea.** A shared queue and visited set under one mutex. Mark a URL seen when it's **queued**, not when fetched, so two workers can't queue it twice.
+**Key idea.** A shared queue and a visited set under one mutex, plus a `busy` count of workers mid-fetch and a **condition variable** (a place where threads sleep until another thread signals "something changed, check again"). Mark a URL as seen when it's **queued**, not when fetched. If you marked it on fetch, two pages linking to the same URL could both find it unseen in the gap before either worker fetched it, and queue it twice.
 
 ```mermaid
 stateDiagram-v2
@@ -873,13 +922,15 @@ stateDiagram-v2
 
 *Figure 13.5: one worker's life. Waiting only for "queue not empty" deadlocks at the end; exiting on "queue empty" alone stops while others can still add work.*
 
-**Don't hold the lock during I/O**, or the crawler becomes single-threaded. Draining a VMM's I/O thread pool before a snapshot follows the same done rule.
+**Following the end of a crawl.** Two workers. Worker 1 is fetching the last page; worker 2 finds the queue empty. If worker 2 exits now, and worker 1's page contains three new links, nobody fetches them. If worker 2 instead waits for "queue not empty", and worker 1's page has no links, worker 2 sleeps forever. With the combined rule, worker 2 waits; worker 1 finishes, sets `busy` to 0, and wakes everyone; both see "empty and nobody busy" and exit.
 
-**Complexity.** O(V + E) fetches and set operations; the speed-up comes from overlapping fetches.
+**Don't hold the lock during the fetch,** or only one thread fetches at a time and the crawler is single-threaded with extra steps. Draining a VMM's I/O thread pool before a snapshot follows the same done rule.
+
+**Complexity.** O(V + E) fetches and set operations (V pages, E links); the speed-up comes from overlapping fetches.
 
 ### In Linux
 
-`flush_workqueue()` sleeps until every work item queued before the call has finished, and isn't livelocked by new ones ([workqueue](https://docs.kernel.org/core-api/workqueue.html)).
+A **workqueue** is the kernel's worker pool: drivers queue small functions ("work items") and kernel threads run them later, where sleeping is allowed. **`flush_workqueue()`** sleeps until every work item queued before the call has finished, and isn't livelocked by items queued after it ([workqueue](https://docs.kernel.org/core-api/workqueue.html)). Drivers call it before freeing data those items use.
 
 ### Code and follow-ups
 
@@ -969,10 +1020,10 @@ int main() {
 }
 ```
 
-- **Rate limiting:** a token bucket per host: tokens refill at a fixed rate up to a burst size; each fetch spends one or waits.
-- **Backpressure:** bound the queue.
-- **Dedupe:** normalize URLs before the visited check; stay on one domain if asked.
-- **Failures:** retry with backoff; persist the visited set so a crash can resume.
+- **Rate limiting:** a **token bucket** per host: tokens refill at a fixed rate up to a maximum (the allowed burst); each fetch spends one token or waits for one.
+- **Backpressure:** bound the queue, so producers slow down when consumers fall behind instead of memory growing without limit.
+- **Dedupe:** normalise URLs before the visited check; stay on one domain if asked.
+- **Failures:** retry with backoff (wait longer after each failure); persist the visited set so a crash can resume.
 
 ## 13.9 Count the nodes in a tree of machines
 
@@ -980,9 +1031,13 @@ int main() {
 
 **Prompt and gates.** (1) Each node is a machine that can only message its parent and children through an asynchronous `send`; implement `receive` so the root learns how many machines exist; (2) messages arrive in any order; (3) messages can be lost or nodes die; (4) several counts at once.
 
-**The OS idea.** **Aggregation up a tree**: ask everyone, combine answers on the way back, act when the last arrives. Kernels on many-CPU machines use it instead of one contended global counter.
+**The OS idea: aggregation up a tree.** On a machine with many CPUs, one shared counter that every CPU updates becomes a bottleneck: the cache line holding it bounces between CPUs on every update. The fix is to arrange the CPUs in a tree: each one reports to a small group leader, leaders report up, and the root learns the total once everyone has checked in. Ask everyone, combine answers on the way back, act when the last arrives.
 
-**Key idea.** A "count" request travels down; answers are summed on the way up. On the request, a node records how many children haven't replied (`pending`) and starts its sum at 1. Each reply adds to the sum and decrements `pending`; at zero, the node replies to its parent. A leaf replies at once.
+**Key idea.** A "count" request travels down; answers are summed on the way up.
+
+1. On receiving the request, a node sends it to each child, records how many children haven't replied (`pending`), and starts its sum at 1 (itself).
+2. Each reply adds to the sum and decrements `pending`.
+3. When `pending` hits zero, the node replies to its parent with its sum. A leaf has no children, so it replies at once.
 
 ```mermaid
 sequenceDiagram
@@ -1001,11 +1056,11 @@ sequenceDiagram
 
 *Figure 13.6: replies arrive in any order. Each node acts only on how many replies are pending, never on their sequence.*
 
-**Complexity.** 2(n − 1) messages and O(depth) rounds.
+**Complexity.** 2(n − 1) messages (one request and one reply per edge) and O(depth) rounds.
 
 ### In Linux
 
-Tree RCU collects "this CPU passed a quiescent state" up a tree of `rcu_node` structures, so the root learns when every CPU has checked in without a global lock.
+**RCU** (section 2.8) must learn when every CPU has passed a **quiescent state**, a moment when it can't be holding any old pointer (for example, it went idle or switched tasks). **Tree RCU**, the implementation used on most systems, collects those reports up a tree of `struct rcu_node` records (one per group of CPUs), so the root learns that every CPU has checked in without all CPUs fighting over one lock.
 
 ### Code and follow-ups
 
@@ -1080,8 +1135,8 @@ int main() {
 }
 ```
 
-- **The real question is failure.** A lost message or dead child leaves `pending` above zero forever. Add a request ID, a per-child timeout and retries; remember which children answered for that ID, so a duplicate isn't counted twice.
-- **Partial answers:** report a partial count flagged incomplete rather than hang.
+- **The real question is failure.** A lost message or dead child leaves `pending` above zero forever, and the root hangs. Add a request ID, a per-child timeout and retries; remember which children answered for that ID, so a duplicate reply isn't counted twice.
+- **Partial answers:** after a deadline, report a partial count flagged incomplete rather than hang.
 - **Concurrent counts:** key `pending` and `sum` by request ID.
 
 ## 13.10 Bit, address and input utilities (C)
@@ -1090,14 +1145,19 @@ int main() {
 
 **Prompt and gates.** Short C questions with evidence for OpenAI: (1) reverse the bits of a 32-bit integer, then make it fast, and (2) debounce a button (both listed for OpenAI embedded roles, [Dataford](https://dataford.io/interview-guides/openai/embedded-engineer)); (3) is an IPv4 address inside a CIDR range; (4) cover an address range with the fewest CIDR blocks (reported for OpenAI screens through 2026, [FastPrep](https://www.fastprep.io/openai-interview)).
 
-**The OS idea.** Device registers pack fields into words, routing and firewall rules match addresses against masks, and input drivers filter noisy hardware.
+**The OS ideas.** Three everyday OS jobs need this bit-level care:
 
-**Key ideas.**
+- **Device registers** pack several fields into one 32-bit word (bits 0–3 a mode, bit 7 an enable flag), so drivers shift and mask constantly.
+- **Routing and firewall rules** match addresses against a prefix: "everything in 192.168.0.0/16 goes to Wi-Fi".
+- **Input drivers** clean up noisy hardware signals before reporting a key press.
 
-- **Reverse bits:** swap ever-larger groups: neighbouring bits, then pairs, nibbles, bytes and halves. Five mask-and-shift steps, no loop.
-- **CIDR membership:** `192.168.0.0/16` means "the first 16 bits match". Build a mask with that many leading ones and compare the masked values.
-- **Range to CIDR blocks:** at the current start, the biggest block you may use is limited by alignment (the start's lowest set bit) and by what's left of the range. Take it, advance, repeat. At most 62 blocks for any IPv4 range.
-- **Debounce:** a mechanical switch bounces for a few milliseconds. Sample on a timer and accept a new level only after N consecutive samples agree.
+**Reverse bits.** Swap ever-larger groups: neighbouring bits, then pairs, then nibbles (4 bits), then bytes, then 16-bit halves. Each step doubles the group size, and 2⁵ = 32, so five mask-and-shift steps reverse all 32 bits, with no loop. It works because reversing a word is the same as swapping its two halves and reversing each half, applied all the way down.
+
+**CIDR membership.** **CIDR** notation writes a block of addresses as a starting address and a prefix length: `192.168.0.0/16` means "every address whose first 16 bits equal those of 192.168.0.0". Build a **mask** with that many leading one-bits; an address is inside if `(ip & mask) == (net & mask)`.
+
+**Range to CIDR blocks.** Cover a range like `.7 to .16` with as few blocks as possible. At the current start, the biggest block you may use is limited by two things. First, **alignment**: a CIDR block of size 2^k fixes the top 32 − k bits and lets the low k bits vary, so it must start at a multiple of 2^k; the start's lowest set bit is therefore the biggest size allowed. Second, what's left of the range. Take the biggest allowed block, advance past it, repeat.
+
+Any IPv4 range needs at most 62 blocks. Going up from the start, alignment lets the blocks only grow, using each size at most once; going down towards the end, the remaining length lets them only shrink, again each size at most once. Sizes 2⁰ to 2³⁰ give 31 sizes on each side: 2 × 31 = 62.
 
 ```text
 ip       192.168.1.77  = 11000000 10101000 00000001 01001101
@@ -1111,15 +1171,17 @@ range 255.0.0.7 .. 255.0.0.16:
   start .16 (only 1 left)       -> 255.0.0.16/32
 ```
 
-*The `/0` mask is all zeros and matches everything; build it as a special case, because shifting a 32-bit value by 32 is undefined behaviour in C. The range walk uses 64-bit arithmetic so "one past 255.255.255.255" fits.*
+*The `/0` mask is all zeros and matches everything. Build it as a special case, because shifting a 32-bit value by 32 is undefined behaviour in C (the compiler may produce anything). The range walk uses 64-bit arithmetic so "one past 255.255.255.255" fits.*
 
-**Leading zeros.** `inet_pton()` rejects `010.0.0.1`, but the older `inet_aton()` reads it as octal: 8.0.0.1. If an allow-list check and the connecting code parse the same string differently, the check can be bypassed, so this parser refuses leading zeros.
+**Leading zeros are a security bug.** `inet_pton()` (the modern C function that parses an address string) rejects `010.0.0.1`, but the older `inet_aton()` reads a leading 0 as octal (base 8): 8.0.0.1. If an allow-list check and the code that connects parse the same string differently, an attacker can pass the check with one meaning and connect with the other. So this parser refuses leading zeros.
+
+**Debounce.** A mechanical button's metal contacts physically bounce for a few milliseconds when pressed, so the signal flips on-off-on several times. Reading every flip as a key press would type "aaaa". **Debouncing** means: sample the input on a timer (say every millisecond), and accept a new level only after N consecutive samples agree. Pick N so that N samples span longer than a bounce lasts: with 1 ms samples and bounces under 5 ms, N = 5 means a level is accepted only once it has stayed put for 5 ms, which a brief bounce never does, while a real press (held for tens of milliseconds) always does.
 
 **Complexity.** Reverse, membership and each debounce sample are O(1); the range walk emits at most 62 blocks.
 
 ### In Linux
 
-The `gpio-keys` input driver debounces buttons; its device-tree property `debounce-interval` is in milliseconds, default 5 ([binding](https://www.kernel.org/doc/Documentation/devicetree/bindings/input/gpio-keys.txt)).
+**`gpio-keys`** is the kernel driver for buttons wired to general-purpose I/O pins (power and volume keys on most phones). Its **device-tree** entry (the hardware description file the board ships with) takes a `debounce-interval` property in milliseconds, default 5 ([binding](https://www.kernel.org/doc/Documentation/devicetree/bindings/input/gpio-keys.txt)).
 
 ### Code and follow-ups
 
@@ -1264,9 +1326,9 @@ int main(void)
 }
 ```
 
-- **Reverse bits, three ways:** the loop (32 iterations), the swap (5 steps), and a 256-entry byte table (speed for memory). On Arm one instruction does it (`RBIT`).
+- **Reverse bits, three ways:** the loop (32 iterations), the swap (5 steps), and a 256-entry byte table (memory for speed). On Arm a single instruction does it (`RBIT`).
 - **Range given as start + count:** convert to `[start, start + count − 1]` first, checking for overflow past 255.255.255.255.
-- **Debounce in an interrupt:** don't count inside the edge interrupt. Let it start a sampling timer and count there.
+- **Debounce in an interrupt:** an **interrupt** is the CPU stopping what it's doing to run a short handler the instant a device signals. A bouncing button fires one per bounce, so don't count inside it: let the first edge start a sampling timer, and count in the timer.
 
 ## 13.11 Fault-tolerant work queue
 
@@ -1274,7 +1336,11 @@ int main(void)
 
 **Prompt and gates.** "Implement an in-process work queue. Producers submit tasks; workers take and process them. Every task must eventually be completed, or deliberately set aside. A worker failure shows up as a failure report or as silence." Reported as a two-part OpenAI screen in October 2026, with variants adding retries, a dead-letter queue and task dependencies ([PracHub](https://prachub.com/interview-questions/implement-a-fault-tolerant-work-queue-that-never-loses-tasks-when-workers-fail)). Likely gates: (1) submit/take/complete with tests; (2) a silent worker's task is retried; (3) bounded retries and a dead-letter list; (4) thread safety, or dependencies between tasks.
 
-**The OS idea.** A **lease**: the queue hands out a task for a bounded time, and the holder must finish or renew before it runs out. A crashed worker sends only silence, so the queue's own clock decides when to take the task back. But a "dead" worker may only have been slow, so every hand-out carries a fresh **token**, and a report quoting an old token is rejected.
+**The OS idea: a lease.** A **lease** is a loan with a deadline: the queue hands a task to a worker for a bounded time, and the worker must finish (or renew, by sending a **heartbeat**: "still working") before it runs out.
+
+- **Why it exists.** A crashed worker sends nothing. The queue can't tell "dead" from "still working" by waiting for a message that will never come, so its own clock decides: past the deadline, the task is taken back and handed to someone else.
+- **The catch.** A worker presumed dead may only have been slow. When it finally reports "done", the task may already belong to another worker. So every hand-out carries a fresh **token** (a number that changes each time the task is leased), and a report quoting an old token is ignored.
+- **Poison tasks.** A task that crashes every worker would be retried forever. Count attempts; after a limit, move it to a **dead-letter list**, where a human looks at it.
 
 ```mermaid
 stateDiagram-v2
@@ -1288,19 +1354,21 @@ stateDiagram-v2
 
 *Figure 13.7: every task is in exactly one state, and no transition drops it. A heartbeat keeps a task Leased with a later deadline; a report whose token isn't the current one changes nothing.*
 
+**Following one example.** Worker W1 takes task 7 at time 0: token 1, deadline 30. W1 stalls. At time 31 the queue's next operation notices the lease expired and moves task 7 back to Ready. W2 takes it: token 2, deadline 61. At time 40 W1 wakes up and reports `complete(7, token 1)`. The task is leased under token 2, so the report is rejected. At time 50 W2 reports `complete(7, token 2)`: accepted, task 7 is Done.
+
 **Key idea.**
 
 1. **States, not a queue:** a map from task ID to {state, token, deadline, attempts}, plus a FIFO of ready IDs. The ready FIFO is only an index into that map.
 2. **Expiry without scanning:** push (deadline, task, token) into a min-heap on every take and heartbeat. Before each operation, pop expired entries; skip any whose token or deadline is no longer current (it was renewed or reported).
 3. **Stale reports:** `complete`, `fail` and `heartbeat` act only if the task is still leased under that exact token.
 4. **Poison tasks:** count attempts on each take; on failure or expiry at the limit, move the task to the dead-letter list instead of retrying forever.
-5. **Testability:** time is a parameter (a logical clock), so tests can expire a lease without sleeping.
+5. **Testability:** time is a parameter (a **logical clock**: just a number the caller advances), so tests can expire a lease without sleeping.
 
 **Complexity.** Each operation is O(log n) amortized: a heap push per lease or heartbeat, and each heap entry is popped once.
 
 ### In Linux
 
-Storage drivers face the stale-report problem: a timed-out command may be aborted and retried, and a late or duplicate completion must not be taken for the live one. Linux's NVMe driver puts a 4-bit generation counter in each command ID and rejects completions whose counter doesn't match the request ([commit e7006de6c238](https://lkml.iu.edu/hypermail/linux/kernel/2109.1/01837.html)): the same idea as the lease token.
+Storage drivers face the same stale-report problem. An **NVMe** SSD (the fast flash storage in phones and laptops) receives commands, each with a **command ID**, and later posts a completion quoting that ID. If a command times out, the driver may abort and retry it, and a late or duplicate completion for the old attempt must not be taken for the live one. Linux's NVMe driver puts a 4-bit generation counter in each command ID and rejects completions whose counter doesn't match the request ([commit e7006de6c238](https://lkml.iu.edu/hypermail/linux/kernel/2109.1/01837.html)): the same idea as the lease token.
 
 ### Code and follow-ups
 
@@ -1535,35 +1603,39 @@ int main() {
 }
 ```
 
-- **Delivery guarantee:** this is at-least-once. A worker that finished but whose report was rejected did the work twice, so tasks must be **idempotent** (or carry an idempotency key) if they have side effects such as sending an email.
+- **Delivery guarantee:** this is **at-least-once**: every task runs, but some may run twice. A worker that finished but whose report was rejected did the work, and so did its replacement. Tasks must be **idempotent** (safe to repeat) or carry an idempotency key (an ID the receiving side uses to ignore duplicates) if they have side effects such as sending an email.
 - **Where retries go:** to the back here, so one poison task can't starve the rest. Ask whether ordering matters.
-- **Surviving a restart:** append every state change to a log and replay it on start (Chapter 17's write-ahead idea); leased tasks come back as ready.
-- **Separate processes over a network:** the token becomes a **fencing token** the storage layer checks, so a worker that lost its lease can't overwrite the new holder's result (section 15.1).
+- **Surviving a restart:** append every state change to a log on disk and replay it on start (the write-ahead idea of Chapter 17); leased tasks come back as ready.
+- **Separate processes over a network:** the token becomes a **fencing token** that the storage layer itself checks, so a worker that lost its lease can't overwrite the new holder's result (section 15.1).
 - **Dependencies:** keep a count of unfinished prerequisites per task; it enters Ready at zero (the spreadsheet's graph, section 13.4).
 
 ## Self-test
 
-1. In the time-based store, how does `get(k, t)` find the right value, and what's the edge case?
+1. What is a gate, and what's the reported bar for passing a gated round?
+   <details><summary>Answer</summary>A requirement added once the previous version works; a problem has about four. Clearing roughly two with clean, tested code is the reported bar.</details>
+2. In the time-based store, how does `get(k, t)` find the right value, and what's the edge case?
    <details><summary>Answer</summary><code>upper_bound(t)</code> gives the first entry after <code>t</code>; step back one. If that iterator is <code>begin()</code>, nothing was set at or before <code>t</code>.</details>
-2. Why does length-prefixing need no escaping?
-   <details><summary>Answer</summary>The reader knows how many bytes to take before it reads them, so it never scans the payload for a delimiter.</details>
-3. Why skip empty rows inside `next()` rather than right after returning an element?
+3. Why does length-prefixing need no escaping, and what must the reader still check?
+   <details><summary>Answer</summary>The reader knows how many bytes to take before it reads them, so it never scans the payload for a delimiter. It must still check each length is all digits, doesn't overflow, and fits in the remaining bytes.</details>
+4. Why skip empty rows inside `next()` rather than right after returning an element?
    <details><summary>Answer</summary>Then every state is valid, including one past the end of a row, and restoring it replays exactly the same suffix.</details>
-4. How do you detect a spreadsheet cycle in time linear in the affected cells, and why recompute in topological order?
+5. How do you detect a spreadsheet cycle in time linear in the affected cells, and why recompute in topological order?
    <details><summary>Answer</summary>Compute the cell's downstream set (needed for the recompute anyway); a new reference inside it is a cycle. Topological order makes a cell that reads two changed cells wait for both, so it never uses a stale input.</details>
-5. Why spend the soonest-expiring credits first, and what's the cost per operation?
+6. Why spend the soonest-expiring credits first, and what's the cost per operation?
    <details><summary>Answer</summary>They're about to vanish, so spending them loses the customer the least. O(log n) amortized with a min-heap on expiry.</details>
-6. Give a link table that makes a naive "seen set" symlink resolver loop forever.
+7. Give a link table that makes a naive "seen set" symlink resolver loop forever.
    <details><summary>Answer</summary><code>/a → /a/b</code>. The path grows each time and never repeats, so you also need a hop limit (Linux: 40, then <code>ELOOP</code>).</details>
-7. What's the crawler's termination condition, and what goes wrong with simpler ones?
+8. What's the crawler's termination condition, and what goes wrong with simpler ones?
    <details><summary>Answer</summary>Queue empty AND no worker fetching. Waiting only for "not empty" deadlocks at the end; exiting on "empty" stops while an in-flight fetch could still add URLs.</details>
-8. In the node count, what breaks if a message is lost, and how do you fix it?
+9. In the node count, what breaks if a message is lost, and how do you fix it?
    <details><summary>Answer</summary><code>pending</code> never reaches zero, so the root hangs. Add request IDs, per-child timeouts and retries, and dedupe replies per request ID.</details>
-9. Why is `/0` special in the CIDR check, and what limits each block when covering a range?
-   <details><summary>Answer</summary>The mask would be <code>~0u &lt;&lt; 32</code>, undefined behaviour in C; use a mask of 0. Each block is limited by the start's alignment (its lowest set bit) and by how much of the range is left.</details>
-10. In the work queue, a worker is presumed dead, its task is re-leased, and then the first worker reports "done". What happens, and why?
+10. Why is `/0` special in the CIDR check, and what limits each block when covering a range?
+    <details><summary>Answer</summary>The mask would be <code>~0u &lt;&lt; 32</code>, undefined behaviour in C; use a mask of 0. Each block is limited by the start's alignment (its lowest set bit) and by how much of the range is left.</details>
+11. Why does a button need debouncing, and where should the counting happen?
+    <details><summary>Answer</summary>The contacts bounce for a few milliseconds, so one press looks like several. Sample on a timer and accept a level after N agreeing samples; the edge interrupt only starts the timer.</details>
+12. In the work queue, a worker is presumed dead, its task is re-leased, and then the first worker reports "done". What happens, and why?
     <details><summary>Answer</summary>The report is rejected: it quotes the old lease's token, and the task is now leased under a new one. Without tokens, the late report would mark the task done while the new holder is still working, or be counted twice.</details>
-11. Why is the work queue at-least-once, and what does that demand of tasks?
+13. Why is the work queue at-least-once, and what does that demand of tasks?
     <details><summary>Answer</summary>A worker can finish and then lose its lease before reporting, so the task runs again. Tasks with side effects must be idempotent or carry an idempotency key.</details>
-12. When is a worker pool truly drained, and where does an OS need that test?
+14. When is a worker pool truly drained, and where does an OS need that test?
     <details><summary>Answer</summary>When the queue is empty and no worker is running a job, because a running job can queue more. Shutting down an I/O thread pool, or flushing a kernel workqueue before freeing what its work items touch.</details>

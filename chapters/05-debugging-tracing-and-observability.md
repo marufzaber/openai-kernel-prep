@@ -1,31 +1,417 @@
 # Chapter 5: Debugging, tracing and observability
 
-> **Why it matters:** both postings ask for debugging across the kernel/user boundary, and the OS posting names ftrace, perf, eBPF, bpftrace, LTTng, SystemTap, flame graphs, crash triage and symbolication. Expect it as a scenario ("the device stutters every 30 seconds; what do you do?") in the systems round, and as "read this crash log" in a deep-dive.
+> **Why it matters:** both postings ask you to debug problems that cross the line between applications and the kernel. The OS posting names specific Linux tracing, profiling and crash-analysis tools, and every one of them is explained in this chapter. Expect it as a scenario ("the device stutters every 30 seconds; what do you do?") in the systems round, and as "read this crash log" in a deep-dive.
 
 ## At a glance
 
-**The concepts (any OS):**
+**The story of this chapter, in plain words.**
 
-- **Method before tools.** Put a number on the symptom, capture it, decide whether the thread was *running*, *waiting for a CPU* or *blocked*, then pick the cheapest tool that can disprove one hypothesis.
-- **Three ways to observe a running system.** *Counting* totals events (cheap). *Sampling* interrupts every N events and records where the CPU was (a profile). *Tracing* records every occurrence of an event with a timestamp (a timeline; most detail, most overhead).
-- **Two kinds of hook.** A **static** hook is compiled into the OS at a named point: nearly free when off, stable across versions. A **dynamic** probe is a breakpoint planted at run time on almost any instruction: flexible, slower, and tied to one build. Windows (ETW), macOS (DTrace) and Linux all offer both.
-- **Per-CPU ring buffers** make tracing cheap: each CPU writes its own buffer without locks, and overwriting the oldest data turns it into a flight recorder.
-- **A CPU profile is blind to waiting.** If a thread is slow because it's blocked on a lock, I/O or memory reclaim, sampling shows nothing. Use off-CPU analysis (where and how long threads sleep). Say this out loud in an interview.
-- **Safe in-kernel programs** (DTrace's idea, eBPF in Linux) filter and aggregate events inside the kernel, after a checker proves the program can't loop forever or read out of bounds.
-- **A kernel crash report** answers *what* (a NULL read at a small address = a field of a NULL struct), *where* (the instruction), *how we got here* (the call stack) and *which crash came first* (debug only that one).
-- **Dynamic checkers find bugs before users do:** the kernel versions of ASan, TSan and LeakSanitizer, plus a lock-order checker that predicts deadlocks. Hardware memory tagging is cheap enough to ship.
-- **Watchdogs turn hangs into evidence:** a CPU that stops scheduling, a CPU with interrupts off, or a thread asleep too long each gets a detector with a timeout.
-- **Shipped devices can't be debugged live,** so design observability in: keep the last kernel log in RAM across a reboot, let a hardware watchdog reboot a hung device with a reason, and keep a small always-on trace ring.
+When a device is slow or crashes, you need to see what the operating system was doing at that moment. You can't stop a phone in a debugger every time the UI stutters, so the OS has to *report on itself* while it runs. Making software report what it does is called **instrumentation**.
 
-**In Linux:**
+There are three ways to observe a running system, from cheapest to richest. **Counting** keeps a running total of how often something happened ("12,000 page faults"). **Sampling** interrupts the CPU at regular moments, say 99 times a second, and writes down which code it was running; thousands of samples show where the CPU spends its time. **Tracing** writes a timestamped record *every* time an event happens, giving a timeline of what happened in what order. More detail costs more overhead.
 
-- **ftrace** is the built-in tracer, driven through files in `/sys/kernel/tracing`; static hooks are **tracepoints** (`sched_switch`), dynamic ones **kprobes/uprobes**.
-- **perf** counts (`perf stat`) and samples (`perf record`) the CPU's hardware counters; **eBPF/bpftrace** run verified programs at any hook.
-- **Oops, KASAN, lockdep, soft/hard lockup, hung task, pstore/ramoops** are the names for the crash report, checkers, watchdogs and crash-surviving log.
+To record an event, the OS needs a **hook**: a spot in its code where, if you ask, it stops briefly to report. A **static hook** is written into the OS source by its developers at a meaningful point ("a thread was switched off the CPU"). It costs almost nothing while switched off, because in that state it is a single do-nothing instruction. A **dynamic probe** is planted at run time on nearly any instruction you pick, by temporarily replacing that instruction with a "stop here" instruction. It's flexible, but slower, because every hit stops the CPU and enters the OS. It also breaks when the code changes, because it was planted at an address in one particular build.
+
+Recorded events go into a **ring buffer**: a fixed-size circular array where the newest record overwrites the oldest. Giving each CPU its own buffer means CPUs never wait on each other to write, and overwriting means the buffer always holds "the last few seconds", like an aircraft's flight recorder.
+
+Sometimes copying every event out is too expensive. Then you run a **small program inside the kernel** at the hook, which counts or builds a histogram on the spot and hands only the summary to your tool. The kernel first runs a **checker** over the program to prove it can't crash or hang the kernel.
+
+A big trap: a CPU profile (a summary of samples) only sees code that is *running*, because a sample records what the CPU is executing, and a waiting thread isn't on any CPU. If a thread is slow because it's *waiting* (for a lock, the disk, or memory to be freed up), the profile shows nothing. You then need **off-CPU analysis**: recording where threads went to sleep and for how long.
+
+When the kernel itself crashes, it prints a **crash report** that tells you what went wrong, at which instruction, and the chain of function calls that led there. Before bugs reach users, **sanitizers** (debug builds that check every memory access or lock) catch them, and **watchdogs** (timers that fire if a CPU or thread stops making progress) turn silent hangs into reports. On a shipped device you can't attach a debugger, so you design in a log that survives a reboot and a small always-on trace.
+
+In Linux, the built-in tracer is called **ftrace**, the counting and sampling tool is **perf**, the "small program inside the kernel" is **eBPF**, and the kernel's crash report is an **oops**. Each is explained in its own section.
 
 ```mermaid
 flowchart LR
-  SRC["<b>Hooks: where events come from</b><br/>static tracepoints: sched_switch, kvm_exit<br/>kprobes / fentry: any kernel function<br/>uprobes: any user function<br/>perf events: CPU counters, timers"]
+  E["Something happens in the OS<br/>a thread switches, a read starts"] --> H["Hook at that spot<br/>static: built in<br/>dynamic: planted at run time"]
+  H --> C["Count it<br/>a running total"]
+  H --> S["Sample<br/>where was the CPU?"]
+  H --> T["Trace it<br/>timestamped record"]
+  H --> P["Small checked program<br/>summarises in the kernel"]
+  C --> TOOL["Tool in user space<br/>shows totals, profiles,<br/>timelines, histograms"]
+  S --> TOOL
+  T --> R["Per-CPU ring buffer"] --> TOOL
+  P --> TOOL
+```
+*Figure 5.1: every observability tool is a hook plus a way of handling the event: count it, sample from it, record it into a ring buffer, or summarise it with a small program inside the kernel.*
+
+### Key terms
+
+- **Instrumentation** — code whose job is to report what the software is doing. It exists because you can't fix what you can't see.
+- **Overhead / probe effect** — the time instrumentation itself costs. Too much overhead changes the timing of the very bug you're chasing.
+- **Counting** — keeping a total per event type. Nearly free; tells you *what kind* of slow.
+- **Sampling** — interrupting at regular intervals and recording where the CPU was. Cheap; tells you *where CPU time goes*.
+- **Tracing** — recording every occurrence of an event with a timestamp. Costly at high event rates; tells you *what happened in what order*.
+- **Hook** — a spot in the code where an event can be reported.
+- **Static hook (tracepoint in Linux)** — a hook written into the source by developers. Nearly free when off, and stable across versions.
+- **Dynamic probe (kprobe in Linux)** — a hook planted at run time by swapping an instruction for a breakpoint. Works almost anywhere, but slower and tied to one build.
+- **Breakpoint instruction** — a special CPU instruction that, when executed, stops the program and hands control to the kernel.
+- **Ring buffer** — a fixed-size circular buffer. When full, new records overwrite the oldest.
+- **Per-CPU** — one copy per CPU, so each CPU touches only its own and never waits for a lock.
+- **Flight recorder** — a ring buffer left running all the time. You read it right after something goes wrong to see the last few seconds.
+- **Profile** — a summary of many samples showing which functions used the CPU most.
+- **Call stack** — the chain of function calls active at a moment ("main called render, which called draw").
+- **On-CPU / off-CPU** — whether a thread is running on a CPU right now or sleeping while it waits for something.
+- **Runnable** — a thread that is ready to run but waiting for a free CPU.
+- **Blocked** — a thread asleep until something it needs (a lock, data from disk) becomes available.
+- **Off-CPU analysis** — recording where threads went to sleep and for how long. A CPU profile can't see this time.
+- **In-kernel program (eBPF in Linux)** — a small program loaded into the kernel that runs at a hook and summarises events there.
+- **Verifier** — the checker that proves an in-kernel program can't loop forever or touch memory it shouldn't, before the kernel accepts it.
+- **Kernel crash report (oops in Linux)** — what the kernel prints when its own code hits a bad memory access or a bug check.
+- **Panic** — the kernel giving up completely: it stops, and usually reboots.
+- **Sanitizer** — a debug build that adds a check before memory accesses or lock operations, so bugs fail loudly where they happen.
+- **Watchdog** — a timer that healthy code keeps resetting. If it ever runs out, something is stuck, and the watchdog reports it or reboots the device.
+- **Symbolication** — turning raw addresses in a crash report into function names and source lines, using the debug symbols kept from the build.
+- **ftrace, perf, eBPF, oops** — the Linux names for the built-in tracer, the counting and sampling tool, the in-kernel program mechanism, and the kernel crash report.
+
+## 5.1 A debugging method
+
+Interviewers want a method first, then tools. The method below works on any OS. Use the same five steps every time.
+
+1. **Quantify the symptom.** Turn "it stutters" into a number: "the 99th-percentile frame time is 48 ms, and it spikes every ~30 s". (The 99th percentile, or p99, is the value that 99% of frames beat; it captures the bad frames an average hides.) This number is how you'll prove the fix works.
+2. **Capture it.** Reproduce it on your desk, or, for a bug only users hit, rely on an always-on, low-overhead trace (section 5.9).
+3. **Classify where the time went.** For the slow thread, find out whether it was:
+   - **running** on a CPU (its own code is slow),
+   - **runnable**: ready, but waiting for a CPU because other work had it, or
+   - **blocked**: asleep until something it needs arrives, such as a lock, disk data or free memory.
+   Each case needs different tools (section 5.7).
+4. **One hypothesis, cheapest tool that could disprove it.** Use counts before timelines, the OS's built-in hooks before custom probes, and custom probes before rebuilding the kernel with extra checks.
+5. **Fix and guard.** Add a metric, test or alert so the problem can't come back silently.
+
+**As a VMM engineer:** you may already have used `perf kvm stat`, a Linux command that counts VM exits (each time the guest stops and control returns to the host) and groups them by reason. That's this method: count first, find the one exit reason that dominates, then trace only that.
+
+## 5.2 How kernel tracing works
+
+### The concept
+
+**What it is.** Kernel tracing is the kernel writing down events about itself (a thread switched, a disk request finished, a function was called) while it runs normally.
+
+**Why it exists.** Most performance bugs on a device are about *interactions*: the UI thread waited because a background job held the disk, or a CPU went to sleep just before work arrived. You can only see those by looking at what the OS did, with timestamps, across all CPUs.
+
+**The trade-off.** Every recorded event costs time. A busy phone switches threads tens of thousands of times a second. Recording all of that is fine. Recording every function call in the kernel is not: it can slow the system several times over and hide the timing bug you came for. This distortion is called the **probe effect**.
+
+The three modes compare like this:
+
+| Mode | What you get | Overhead | Answers |
+| --- | --- | --- | --- |
+| Counting | A total per event type | Near zero | "What kind of slow?" |
+| Sampling | Where the CPU was, every N events or ms | Low; set by the sample rate | "Where is CPU time going?" |
+| Tracing | Every event with a timestamp | Grows with the event rate | "What happened, in what order?" |
+
+**Static hooks.**
+
+- **What:** a named reporting point that the OS developers wrote into the source, such as "thread switched out" in the scheduler.
+- **Why:** they're at places worth watching, and they record meaningful fields (which thread, which CPU, why). Their names rarely change between releases, because many tools depend on them and developers avoid breaking those tools, so your scripts keep working.
+- **Cost:** when nobody listens, the hook is a single "do nothing" instruction in the code. When you enable it, the OS rewrites that instruction into a jump to the recording code. So a disabled hook doesn't even test an "is tracing on?" flag; the CPU executes one no-op and moves on, which takes well under a nanosecond.
+
+**Dynamic probes.**
+
+- **What:** a reporting point you plant at run time on (almost) any instruction, when no static hook exists where you need one.
+- **How:** the OS saves the original instruction and overwrites it with a **breakpoint instruction**. When a CPU executes it, the CPU traps into the OS, which runs your handler and then executes the saved original instruction, so the program behaves as before.
+- **Cost:** every hit is a trap into the OS, far more expensive than a disabled static hook (one no-op instruction). Also, the function you probe may be renamed, or merged into its caller by the compiler (**inlined**), in the next build, so the probe breaks.
+
+Other OSes have the same two kinds: Windows has ETW (Event Tracing for Windows); Solaris, FreeBSD and macOS have DTrace. Android's tracing tool, Perfetto, records Linux's static hooks.
+
+### In Linux
+
+A **trace event** is one record written when execution passes a hook. It holds a timestamp, the CPU number, the current thread, and a few event-specific fields. The tools differ only in which hooks they use and what they do with the records.
+
+**Static tracepoints.** A **tracepoint** is Linux's static hook. A kernel developer declares one with the `TRACE_EVENT()` macro, which defines the event's name, the fields it records, and how to print them. Examples you'll use:
+
+- `sched_switch` fires when the scheduler takes one thread off a CPU and puts another on.
+- `sched_wakeup` fires when a sleeping thread is made runnable.
+- `kvm_exit` fires every time a vCPU leaves the guest and returns to KVM in the host kernel.
+
+When a tracepoint is off, it compiles to a single no-op instruction that the kernel patches into a jump when you enable it. Because a disabled tracepoint is one no-op and no memory read or branch, the kernel can contain thousands of them at no measurable cost. They're grouped by subsystem (`sched:`, `irq:`, `block:`, `kvm:`, `vmscan:` for memory reclaim) and listed under `/sys/kernel/tracing/events/`.
+
+**Dynamic probes.** A **kprobe** is Linux's dynamic probe for kernel code ([docs](https://docs.kernel.org/trace/kprobes.html)). Following one example, probing `vfs_read()` (the kernel function behind every `read()` on a file):
+
+1. You ask for a kprobe on `vfs_read`. The kernel copies the first instruction of `vfs_read` aside and overwrites it with a breakpoint (`int3` on x86, `BRK` on arm64).
+2. Some program calls `read()`. When the CPU reaches the breakpoint, it traps into the kprobe code, which saves all registers. On arm64 and x86-64, the calling convention passes the first function arguments in registers, and at the first instruction nothing has overwritten them yet, so your handler can see `vfs_read`'s arguments.
+3. Your handler runs (record a timestamp, count, print).
+4. The kernel executes the saved copy of the original instruction, then continues with the rest of `vfs_read` as if nothing happened. It runs the *copy* rather than briefly putting the original back, because putting it back would let another CPU run through `vfs_read` unprobed during that moment.
+
+```mermaid
+sequenceDiagram
+  participant P as Program calling read()
+  participant F as vfs_read() code
+  participant K as kprobe machinery
+  participant H as Your handler
+  Note over F: first instruction replaced<br/>by a breakpoint
+  P->>F: call vfs_read
+  F->>K: breakpoint traps
+  K->>H: run with saved registers
+  H-->>K: done
+  K->>F: run the saved original instruction,<br/>then continue normally
+  F-->>P: return as usual
+```
+*Figure 5.2: a kprobe is a breakpoint plus a saved copy of the instruction it replaced. The probed code behaves exactly as before; it just pays for one trap per hit.*
+
+Related probe types:
+
+- A **kretprobe** fires when the function *returns*. At entry it swaps the function's return address for the address of a small "trampoline" stub. When the function returns, it lands in the trampoline, which calls your handler with the return value and then jumps to the real return address.
+- A **uprobe** is the same idea for a user-space program: the kernel puts a breakpoint into that process's copy of the code page, so you can probe a function in `libc` or your own binary without recompiling it.
+- **fentry/fexit** probes are the faster modern alternative. With tracing support built in, the compiler leaves a few spare no-op bytes at the start of every kernel function. Attaching a probe patches a direct call into those bytes, so no breakpoint trap is needed. ftrace's function tracer (section 5.3) uses the same bytes.
+
+Each kprobe hit costs a CPU exception: the CPU saves state, switches to the exception handler and later returns, which is far more work than a tracepoint's jump. x86 can often avoid this by turning a kprobe into a jump instead. kprobe scripts are also build-specific, because function names and inlining change between kernels.
+
+**Interview angle:** "Tracepoint or kprobe?" Use a tracepoint when one exists: it's cheaper, stable across versions, and has meaningful fields. Use a kprobe when you need an arbitrary function or a detail no tracepoint exposes, and accept that it may break on the next kernel.
+
+## 5.3 ftrace: the built-in tracer
+
+### The concept: per-CPU ring buffers
+
+**What it is.** A ring buffer is a fixed-size array used as a circle: the writer appends at the head, and when it reaches the end it wraps to the start.
+
+**Why it exists.** A tracer must write events from anywhere, including interrupt handlers, which can't wait for a lock. It must also never run out of memory mid-capture.
+
+**How it works, following one example.** CPU 2 switches threads 5,000 times a second, and you've turned on the "thread switched" event.
+
+1. Each switch, CPU 2 writes a ~60-byte record into *its own* buffer. No other CPU writes there, so no lock is needed. The only other writer that can appear is an interrupt on CPU 2 itself, and that is handled by reserving space with a single atomic update of the write position, so the interrupted write and the interrupt's write get separate slots.
+2. The buffer is, say, 1.4 MB. 1,400,000 bytes / 60 bytes ≈ 23,000 records, and at 5,000 switches a second that's about 4.5 seconds of history.
+3. When the buffer is full, the writer either drops new events or **overwrites the oldest**. Overwriting turns the buffer into a **flight recorder**: leave it running, and right after the bad thing happens, stop it and read the last 4 seconds.
+4. A reader merges all the CPUs' buffers by timestamp to print one timeline.
+
+**What it costs.** Memory (one buffer per CPU) and a little time per event. If events arrive faster than you read them in "drop" mode, you lose events; the tools report how many were lost.
+
+### In Linux
+
+**ftrace** is the tracer built into every Linux kernel ([docs](https://docs.kernel.org/trace/ftrace.html)). You control it without any special tool, by writing to files in **tracefs**. tracefs is a pseudo-filesystem mounted at `/sys/kernel/tracing`: its files store nothing on disk, and reading or writing one calls into the kernel to change a setting or return trace data.
+
+ftrace has two parts:
+
+- **Tracers:** built-in recording modes, and only one is active at a time. `function_graph` records every kernel function entry and exit with durations, as an indented call tree. `irqsoff` measures the longest stretch during which a CPU had interrupts disabled (explained below).
+- **Events:** the tracepoints from section 5.2. Any number can be switched on, each with its own `enable` file.
+
+**The ring buffer.** Each CPU has a ring of memory pages, and `buffer_size_kb` sets the size per CPU. By default ftrace **overwrites the oldest events when full**.
+
+![Figure 5.3: ftrace per-CPU ring buffers](../figures/fig-5-2-ftrace-ring-buffer.svg)
+*Figure 5.3: one ring per CPU, written only by that CPU. When the writer catches up with the oldest page, it overwrites it (flight-recorder mode). Reading the `trace` file shows a snapshot you can re-read; reading `trace_pipe` consumes events as it shows them.*
+
+Two terms you need for the recipes:
+
+- **Interrupts disabled.** Kernel code can tell its CPU to hold off hardware interrupts for a while, to update data an interrupt handler also uses. While they're off, nothing else can run on that CPU, not even a high-priority thread whose data just arrived. A 5 ms interrupts-off stretch is a 5 ms stall for everything on that CPU.
+- **Page fault.** The CPU stops a program because the address it used has no valid mapping yet, and the kernel sets the mapping up (Chapter 1). `handle_mm_fault()` is the kernel function that handles every page fault on every architecture, so it's a good first target. It runs when a vCPU thread touches guest RAM that isn't mapped yet.
+
+Copy-paste recipes (as root):
+
+```sh
+cd /sys/kernel/tracing
+
+# 1. Call tree with durations of everything under one function
+echo handle_mm_fault > set_graph_function
+echo function_graph > current_tracer
+echo 1 > tracing_on; sleep 1; echo 0 > tracing_on
+head -50 trace
+echo nop > current_tracer; echo > set_graph_function
+
+# 2. Scheduler tracepoints: cheap enough to leave on
+echo 1 > events/sched/sched_switch/enable
+echo 1 > events/sched/sched_wakeup/enable
+cat trace_pipe                      # live stream; consumes what it reads
+echo 0 > events/enable              # all events off
+
+# 3. Longest interrupts-off section, with the call stack that caused it
+echo 0 > tracing_max_latency
+echo irqsoff > current_tracer
+sleep 10                            # run the workload meanwhile
+cat trace
+echo nop > current_tracer
+```
+
+What each recipe gives you:
+
+1. A call tree of the page-fault handler and everything it calls, with the time spent in each. This shows why one fault was slow.
+2. A stream of "thread X left CPU 2, thread Y came on" and "thread Z was woken" records. This is the raw material for answering "was it running, runnable or blocked?".
+3. The single longest interrupts-off stretch, with its call stack. `tracing_max_latency` holds its length in microseconds.
+
+Reading the output and other features:
+
+- **Latency flags.** Each line of the trace has a small flags column:
+  - `d` means interrupts were disabled.
+  - `N` means a reschedule was pending: a higher-priority thread was waiting to run.
+  - `h` means the CPU was inside a hardware interrupt handler, and `s` inside a **softirq**. A softirq is interrupt work the kernel deferred to run slightly later, with interrupts back on.
+  - A digit gives the **preempt-disable depth**. Preemption means the kernel may switch threads in the middle of kernel code. Code that must not be switched away from turns preemption off, and the digit counts how many nested times that has happened.
+- **App events on the same timeline.** A program can write a string to `/sys/kernel/tracing/trace_marker`, and it appears in the trace between the kernel events. Android's systrace/Perfetto app annotations are built on this.
+- **`trace_printk()`** is a debug print for kernel code that writes into the ftrace buffer. The normal kernel print, `printk()`, writes to the kernel log and console. A serial console at 115,200 baud moves about 11.5 KB/s (each byte takes 10 bits on the wire: 8 data bits plus start and stop bits), so one 100-byte line takes almost 9 ms to print, enough to change the timing you're chasing. `trace_printk()` only copies bytes into memory, so it costs about as much as one trace event.
+- **trace-cmd** is a command-line front end that sets up the same files for you: `trace-cmd record -e sched_switch -e sched_wakeup sleep 5`, then `trace-cmd report`. **Perfetto** (used by Android and Chrome) records the same ftrace events and shows them as a zoomable timeline in the browser.
+
+## 5.4 perf: counting and sampling
+
+### The concept
+
+**What it is.** Every modern CPU has a **performance monitoring unit (PMU)**: a few hardware counters, each of which can be set to count one kind of event. Typical events are clock cycles, instructions completed, and **cache misses** (the CPU needed data that wasn't in its fast on-chip cache, so it had to wait roughly 100 ns for main memory).
+
+**Why it exists.** Software timers can tell you a function took 2 ms, but not *why*. Hardware counters can. A modern core can complete several instructions per clock cycle when its data is in cache. So a function completing 3 instructions per cycle is busy computing, while one completing 0.3 per cycle spends most cycles stalled, usually waiting for memory.
+
+**How the OS uses it.** The hardware has only a handful of counters, so the OS shares them. It saves and restores each thread's counts at every **context switch** (the moment one thread leaves a CPU and another starts), so each thread sees only its own events. Then it uses them in two ways:
+
+- **Counting:** start a counter, read the total later. Almost zero overhead.
+- **Sampling:** load the counter so that it overflows after N events. Each overflow raises an interrupt, and the OS records which instruction was running and the call stack. Thousands of such samples form a statistical profile.
+
+**Following one sampling example.** You ask for 99 samples per second on every CPU for 10 s.
+
+1. The OS programs a timer (or a cycle counter) on each CPU to interrupt about every 10 ms.
+2. On each interrupt, it records the **instruction pointer** (the address of the instruction the CPU was running) and walks the call stack: the instruction pointer says "in `memcpy`", and the stack says "called from `draw`, called from `render_frame`".
+3. It appends that record to a per-CPU ring buffer, and the tool copies records out to a file.
+4. After 10 s you have about 990 samples per CPU. If 320 of them contain `memcpy`, `memcpy` used about a third of that CPU's time.
+
+```mermaid
+sequenceDiagram
+  participant C as CPU running your app
+  participant P as Hardware counter
+  participant K as Kernel
+  participant B as Per-CPU ring buffer
+  participant T as perf tool
+  K->>P: program to overflow after N events
+  C->>P: events counted
+  P->>K: overflow interrupt
+  K->>K: record instruction pointer<br/>and call stack
+  K->>B: append sample
+  K->>P: re-arm counter
+  T->>B: copy samples out to perf.data
+```
+*Figure 5.4: sampling is "interrupt every N events, write down where we were". The cost depends on the sample rate you choose, not on how busy the program is.*
+
+**What it costs.** Each sample is one interrupt plus a stack walk, a few microseconds. At 99 samples a second, 99 × ~3 µs ≈ 0.3 ms of every 1,000 ms, about 0.03% overhead. A profile is statistical: an event that takes 1 ms once a minute is caught by a 10 ms-period sampler only about once in ten occurrences, so rare but slow events may not show up.
+
+### In Linux
+
+**perf** is the standard Linux tool for counters and profiles. It's built on one system call, `perf_event_open()`, which opens a counter for a hardware event (cycles, cache misses) or a software event (page faults, context switches, a timer) and returns a file descriptor you read from or map into memory.
+
+- **`perf stat`** counts. Low instructions per cycle points at memory stalls; a high `page-faults` count points at memory being set up.
+- **`perf record`** samples. Each counter overflow (or a 99 Hz timer) records the instruction pointer and call stack into a per-CPU ring buffer. perf maps that buffer into its own memory with `mmap` and writes it to `perf.data`. **`perf report`** then shows which functions had the most samples.
+- **`perf sched`** records scheduler events and reports, per thread, how long it sat runnable before it got a CPU.
+- **`perf trace`** shows each system call a process makes, like `strace` (the classic tool that prints every system call). strace uses the debugger interface, `ptrace`, which stops the traced process at the entry and the exit of every system call and wakes strace to read it. That is two extra trips through the scheduler per call, so a call-heavy program can slow down many times over. perf trace instead records the system-call tracepoints into a ring buffer, and the process never stops.
+- **`perf kvm stat`** counts VM exits by reason for a VMM process.
+
+```sh
+# What kind of slow? Counters only.
+perf stat -e cycles,instructions,cache-misses,page-faults,context-switches -- ./app
+
+# Where is CPU time? Sample every CPU at 99 Hz with call stacks for 10 s.
+perf record -F 99 -a -g -- sleep 10
+perf report
+
+# Per-thread scheduling delay (time runnable but not running)
+perf sched record -- sleep 5
+perf sched latency
+
+# strace-like system-call view, far cheaper than strace
+perf trace -p "$PID"
+
+# VM exits by reason (the VMM engineer's favourite)
+perf kvm stat record -p "$QEMU_PID"     # Ctrl-C to stop
+perf kvm stat report
+```
+
+**Why 99 Hz and not 100?** Much periodic work in the system runs exactly 100 times per second or at multiples of it. Sampling at exactly 100 Hz could land on the same moment of that work every time and bias the profile; 99 Hz drifts relative to it.
+
+**Getting full call stacks.** To walk a stack, perf must find each caller's return address. That's easy if the code keeps **frame pointers** (a register pointing at each function's saved caller information, so the stack forms a linked list). Many distributions compile without them to save one register. Then use `perf record --call-graph dwarf`, which copies a chunk of the stack and unwinds it later using the compiler's debug information. Without either, you see only the one function that was running in each sample.
+
+## 5.5 eBPF and bpftrace
+
+### The concept
+
+**What it is.** A way to run a small, user-supplied program *inside the kernel*, at a hook, without writing a kernel module (a piece of kernel code loaded at run time, which has full kernel power and can crash the machine).
+
+**Why it exists.** Say you want a histogram of how long file reads take. With tracing, the kernel would copy every read's start and end event to user space, maybe 100,000 a second, and a tool would compute the histogram there. With an in-kernel program, the kernel computes the histogram itself, and your tool reads 20 bucket counts once a second. The overhead drops by orders of magnitude.
+
+**The safety problem.** Running user-supplied code in the kernel is only acceptable if the kernel can prove, before running it, that the program will finish quickly, will only touch memory it's allowed to, and will only call approved kernel functions. DTrace (Solaris, later macOS and FreeBSD) pioneered this with a restricted language; Linux generalised it with eBPF.
+
+**How it works, following the read-latency example.**
+
+1. Your tool compiles a small program into **bytecode**: compact instructions for a simple virtual CPU, not for the real one.
+2. It asks the kernel to load the bytecode. The kernel's **verifier** walks every possible path through it and rejects it unless every loop is bounded, every memory access is in bounds, and every value is initialised before use. Each rule blocks a way to hurt the kernel: an endless loop would freeze a CPU inside the kernel (the program often runs where it can't be preempted), an out-of-bounds access could crash the kernel or leak another process's data, and an uninitialised value could leak whatever was left on the stack.
+3. The kernel **JIT-compiles** it: translates the bytecode into real machine code for this CPU. Interpreting bytecode costs several real instructions per bytecode instruction (fetch, decode, dispatch); compiled code skips that, so it runs at near-native speed.
+4. The tool attaches the program to two hooks: "`vfs_read` starts" and "`vfs_read` returns". On each start, the program stores a timestamp keyed by thread ID. On each return, it computes the elapsed time and increments a histogram bucket.
+5. The timestamps and the histogram live in **maps**: key/value tables kept in the kernel that both the program and your tool can read.
+6. Your tool reads the histogram map once a second and prints it.
+
+```mermaid
+sequenceDiagram
+  participant U as Your tool
+  participant K as Kernel loader
+  participant V as Verifier
+  participant J as JIT compiler
+  participant H as Hook: vfs_read start/return
+  participant M as Map: histogram
+  U->>K: load bytecode, create maps
+  K->>V: check every path
+  V-->>K: proven safe, or rejected with a reason
+  K->>J: compile to native code
+  U->>K: attach program to hooks
+  H->>M: on each read: update a bucket
+  U->>M: read the summary once a second
+```
+*Figure 5.5: eBPF's safety comes from the verifier step. A program that might loop forever or read out of bounds never loads; one that loads only ever touches its maps and approved helpers.*
+
+**What it costs.** Each hit runs a few dozen to a few hundred machine instructions, far less than copying an event to user space. The limits are what the verifier accepts: no unbounded loops, a bounded program size, and only approved helper functions.
+
+### In Linux
+
+**eBPF** ("extended Berkeley Packet Filter"; the name is historical) is the Linux mechanism. Programs can attach to a tracepoint, a kprobe, an fentry hook, a uprobe, a perf sampling event, a network packet hook or a security check hook.
+
+Android loads eBPF programs at boot and relies on them in production ([AOSP](https://source.android.com/docs/core/architecture/kernel/bpf)). The network daemon `netd` uses them to filter sockets and collect per-app network statistics. `time_in_state` tracks how long each CPU spends at each frequency, for power estimates. `gpu_mem` tracks GPU memory per process.
+
+The Linux names:
+
+- **`bpf()`** is the one system call that loads programs, creates maps and attaches programs to hooks. It's the whole user/kernel interface. Loading tracing programs usually needs root, or the `CAP_BPF` and `CAP_PERFMON` capabilities (individual root privileges a process can be granted on their own).
+- **The verifier** is the kernel component that proves a program safe before it loads. When it rejects a program, it prints the path and instruction it couldn't prove safe.
+- **Maps** come in several types: hash tables, arrays, per-CPU variants (so CPUs don't contend), and a ring buffer for streaming events out.
+- **BTF and CO-RE.** BTF (BPF Type Format) is a compact description of the kernel's own data structures that the kernel carries inside itself. CO-RE ("compile once, run everywhere") uses BTF to fix up struct field offsets when a program loads. So one compiled tool works across kernel versions, even if a struct's layout changed, without needing kernel headers on the device.
+
+**bpftrace** is a small scripting language for eBPF, in the spirit of `awk`: you write `probe /filter/ { action }`, and it compiles that to eBPF for you ([reference](https://github.com/bpftrace/bpftrace/blob/master/man/adoc/bpftrace.adoc)). In the one-liners below:
+
+- `@name[key]` is a map.
+- `count()` and `hist()` aggregate into it.
+- `comm` is the current process name, `tid` the thread ID and `nsecs` a nanosecond timestamp.
+- `kstack` and `ustack` are the kernel and user call stacks.
+
+```sh
+# System calls per process name
+bpftrace -e 'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); }'
+
+# Latency histogram of vfs_read() (the kernel's file-read entry point), in ns
+bpftrace -e 'kprobe:vfs_read { @start[tid] = nsecs; }
+  kretprobe:vfs_read /@start[tid]/ {
+    @ns = hist(nsecs - @start[tid]); delete(@start[tid]); }'
+
+# Who takes major page faults (faults that had to wait for storage)
+bpftrace -e 'software:major-faults:1 { @[comm] = count(); }'
+
+# Who ends up freeing memory themselves before they can allocate (a classic stutter cause, section 5.10)
+bpftrace -e 'tracepoint:vmscan:mm_vmscan_direct_reclaim_begin { @[comm] = count(); }'
+
+# On-CPU stacks of one process at 99 Hz (feed to a flame graph, section 5.7)
+bpftrace -e 'profile:hz:99 /pid == 1234/ { @[kstack, ustack] = count(); }'
+```
+
+The second one-liner is the read-latency example from the concept section: the `kprobe` stores a start time per thread, the `kretprobe` computes the duration and adds it to a histogram, and the `/@start[tid]/` filter skips returns whose start we didn't see.
+
+**bcc** is a collection of ready-made eBPF tools. On Debian/Ubuntu their names carry a `-bpfcc` suffix. The ones worth knowing:
+
+- `runqlat` draws a histogram of how long threads wait runnable before they get a CPU.
+- `offcputime` records the call stacks where threads went to sleep, and for how long.
+- `biolatency` draws a histogram of block-device (storage) request latency.
+- `execsnoop` and `opensnoop` print every program started and every file opened, system-wide.
+
+**Other tracers the posting names.** Know one line each:
+
+| Tool | Mechanism | Best for |
+| --- | --- | --- |
+| ftrace / trace-cmd / Perfetto | Built-in tracepoints and function hooks into per-CPU rings | Timelines of scheduling, interrupts, latency; always available |
+| perf | Hardware counters and sampling | CPU profiles, hardware counters, flame graphs |
+| bpftrace / bcc | eBPF programs aggregating in the kernel | Ad-hoc questions in production: histograms, counts by stack |
+| LTTng | Its own low-overhead per-CPU rings for kernel *and* app events | Long captures correlating app and kernel events, analysed later in Trace Compass |
+| SystemTap | Scripts compiled into a kernel module | Legacy; heavy because it loads a module. eBPF does the same job more safely |
+
+Putting the Linux pieces together:
+
+```mermaid
+flowchart LR
+  SRC["<b>Hooks: where events come from</b><br/>tracepoints: sched_switch, kvm_exit<br/>kprobes / fentry: any kernel function<br/>uprobes: any user function<br/>perf events: CPU counters, timers"]
   subgraph SINK["Where they go (in the kernel)"]
     FT["ftrace ring buffer<br/>per CPU"]
     PB["perf ring buffer<br/>per CPU, mmap'd"]
@@ -43,217 +429,36 @@ flowchart LR
   PB --> T2
   BPF --> T3
 ```
-*Figure 5.1: in Linux, every tracer is a hook (left) feeding a buffer or a program (middle) that a tool reads (right). Any hook can feed any of the three; e.g. one tracepoint can be recorded by ftrace and counted by eBPF at the same time.*
-
-## 5.1 A debugging method
-
-Interviewers want a method first, then tools. The method is OS-independent; use the same five steps every time.
-
-1. **Quantify the symptom.** "Stutters" becomes "p99 frame time 48 ms, every ~30 s". Pick the metric you'll use to prove the fix.
-2. **Capture it.** Reproduce locally, or rely on an always-on, low-overhead trace in the field (5.9).
-3. **Classify the time.** For the slow thread, was it running on a CPU, runnable but waiting for one, or asleep waiting for something? Each has different tools (5.7).
-4. **One hypothesis, cheapest disproving tool.** Counters before traces, traces before kprobes, kprobes before a rebuilt kernel.
-5. **Fix and guard.** Add a metric, test or alert so the regression can't return silently.
-
-**As a VMM engineer:** you've likely chased a slow VM with the `kvm:kvm_exit` tracepoint or `perf kvm stat` (counts VM exits by reason). That's this method: count first, then trace the one exit reason that dominates.
-
-## 5.2 How kernel tracing works
-
-### The concept
-
-**Instrumentation** means making the OS report what it does. Every OS faces the same trade-off: more detail costs more overhead, and measuring can change the timing you're chasing (the **probe effect**). Three modes, from cheapest to richest:
-
-| Mode | What you get | Overhead | Answers |
-| --- | --- | --- | --- |
-| Counting | A total per event type | Near zero | "What kind of slow?" |
-| Sampling | Where the CPU was, every N events or ms | Low, tunable by rate | "Where is CPU time going?" |
-| Tracing | Every event with a timestamp | Proportional to event rate | "What happened, in what order?" |
-
-Hooks come in two kinds. A **static** hook is placed in the source by the OS developers at a meaningful point ("a thread was switched out") and costs almost nothing when disabled. A **dynamic** probe patches a breakpoint into running code wherever you ask. Windows has ETW (Event Tracing for Windows); Solaris, FreeBSD and macOS have DTrace; Android's Perfetto records Linux's static hooks.
-
-### In Linux
-
-A **trace event** is a record (timestamp, CPU, task, a few fields) written when execution passes a hook. The tools differ only in which hooks they use and what they do with the record.
-
-**Static tracepoints.** A kernel developer places a named hook in the source with the `TRACE_EVENT()` macro (declares a tracepoint, its fields and its print format). When the tracepoint is off, the hook compiles to a single no-op instruction that the kernel patches into a jump when you enable it, so leaving hundreds of them in the code costs almost nothing. Tracepoints are grouped by subsystem (`sched:`, `irq:`, `block:`, `kvm:`, `vmscan:`) and listed in `/sys/kernel/tracing/events/`. Their names and fields are fairly stable, so tools and scripts keep working across kernel versions.
-
-**Dynamic probes.** When there's no tracepoint where you need one:
-
-1. A **kprobe** copies the instruction at the target address and replaces it with a breakpoint (on x86 `int3`; on arm64 `BRK`).
-2. When the CPU hits it, the trap handler runs your handler with the saved registers (function arguments are in registers), then executes the copied instruction and continues.
-3. A **kretprobe** also swaps the function's return address for a trampoline, so you get a second callback with the return value.
-4. A **uprobe** does the same in a user binary: the kernel puts a breakpoint into that process's copy of the code page.
-
-Each hit costs a CPU exception (x86 can often optimize a kprobe into a jump), far more than a tracepoint, and the probed function may be renamed or inlined in the next kernel, so kprobe scripts are build-specific. **fentry/fexit** probes are the faster modern alternative for eBPF: every kernel function starts with a few patchable no-op bytes (that's also how ftrace's function tracer works), and the kernel patches in a direct call instead of a breakpoint.
-
-**Interview angle:** "Tracepoint or kprobe?" Tracepoint when one exists: cheaper, stable, has meaningful fields. kprobe when you need an arbitrary function or a local detail, accepting that it breaks across versions.
-
-## 5.3 ftrace: the built-in tracer
-
-### The concept
-
-A tracer needs somewhere to put events that is fast to write from any context, including interrupt handlers. The standard answer is a **per-CPU ring buffer**: each CPU appends only to its own buffer, so writers never contend for a lock, and a reader merges the buffers by timestamp later. When a buffer is full the writer either drops new events or overwrites the oldest; overwriting gives a **flight recorder** that always holds the most recent window.
-
-### In Linux
-
-**ftrace** is the tracer that ships in every kernel. You control it by writing to files in **tracefs**, mounted at `/sys/kernel/tracing` ([docs](https://docs.kernel.org/trace/ftrace.html)). It has two parts: *tracers* (one active at a time, e.g. `function_graph`, `irqsoff`) and *events* (any number of tracepoints switched on individually).
-
-**The ring buffer.** Each per-CPU buffer is a ring of pages (`buffer_size_kb` sets its size per CPU). By default it **overwrites the oldest events when full**: leave it running and stop it right after the bad thing happens.
-
-![Figure 5.2: ftrace per-CPU ring buffers](../figures/fig-5-2-ftrace-ring-buffer.svg)
-*Figure 5.2: one ring per CPU, written only by that CPU. When the writer catches up with the oldest page, it overwrites it (flight-recorder mode). `trace` reads a non-destructive snapshot; `trace_pipe` consumes.*
-
-Copy-paste recipes (as root):
-
-```sh
-cd /sys/kernel/tracing
-
-# 1. Call graph with durations of everything under one function
-echo handle_mm_fault > set_graph_function
-echo function_graph > current_tracer
-echo 1 > tracing_on; sleep 1; echo 0 > tracing_on
-head -50 trace
-echo nop > current_tracer; echo > set_graph_function
-
-# 2. Scheduler tracepoints: cheap enough to leave on
-echo 1 > events/sched/sched_switch/enable
-echo 1 > events/sched/sched_wakeup/enable
-cat trace_pipe                      # live stream; consumes what it reads
-echo 0 > events/enable              # all events off
-
-# 3. Longest interrupts-off section, with the backtrace that caused it
-echo 0 > tracing_max_latency
-echo irqsoff > current_tracer
-sleep 10                            # run the workload meanwhile
-cat trace
-echo nop > current_tracer
-```
-
-`handle_mm_fault()` (the generic page-fault handler, Chapter 1) is a good first target: it runs when a vCPU thread touches guest RAM that isn't mapped yet.
-
-- **Reading latency output:** the flag column shows `d` (interrupts disabled), `N` (reschedule needed), `h`/`s` (in hard/soft interrupt), then the preempt-disable depth.
-- **App events on the same timeline:** user space can write a string to `/sys/kernel/tracing/trace_marker`. Android's systrace/Perfetto annotations are built on this.
-- **`trace_printk()`** (a `printk` that writes into the ftrace buffer instead of the console) is the fastest debug print when `printk` is too slow and changes the timing you're chasing.
-- **trace-cmd** is the command-line front end: `trace-cmd record -e sched_switch -e sched_wakeup sleep 5`, then `trace-cmd report`. **Perfetto** (Android, Chrome) records the same ftrace events and shows them as a timeline in the browser.
-
-## 5.4 perf: counting and sampling
-
-### The concept
-
-Every modern CPU has a **performance monitoring unit (PMU)**: a handful of hardware counters that count events such as cycles, instructions retired and cache misses. The OS virtualizes them per thread (saving and restoring the counts on each context switch) and uses them two ways:
-
-- **Counting:** start a counter, read the total later. Almost zero overhead.
-- **Sampling:** set the counter to overflow every N events; each overflow raises an interrupt and the OS records the instruction pointer and call stack. Enough samples form a statistical profile.
-
-### In Linux
-
-**perf** is built on one system call, `perf_event_open()` (opens a counter for a hardware or software event and returns a file descriptor).
-
-- **`perf stat`** counts. Low instructions per cycle points at memory stalls; high `page-faults` at memory setup.
-- **`perf record`** samples: each counter overflow (or a 99 Hz timer) records the instruction pointer and call stack into a per-CPU ring buffer that perf reads through `mmap` into `perf.data`.
-
-```sh
-# What kind of slow? Counters only.
-perf stat -e cycles,instructions,cache-misses,page-faults,context-switches -- ./app
-
-# Where is CPU time? Sample every CPU at 99 Hz with call stacks for 10 s.
-perf record -F 99 -a -g -- sleep 10
-perf report
-
-# Per-task scheduling delay (time runnable but not running)
-perf sched record -- sleep 5
-perf sched latency
-
-# strace-like syscall view, far cheaper than strace
-perf trace -p "$PID"
-
-# VM exits by reason (the VMM engineer's favourite)
-perf kvm stat record -p "$QEMU_PID"     # Ctrl-C to stop
-perf kvm stat report
-```
-
-Why 99 Hz and not 100: it avoids sampling in lockstep with timer-driven work, which would bias the profile. Stacks need either frame pointers or DWARF unwinding (`perf record --call-graph dwarf`); without them you see one frame per sample.
-
-## 5.5 eBPF and bpftrace
-
-### The concept
-
-Copying every event to user space is expensive when you only want a histogram. The alternative is to run a **small program inside the kernel** at the hook that filters and aggregates in place, so only a summary crosses the boundary. Running user-supplied code in the kernel is acceptable only if the kernel can prove it safe first: it must terminate, touch only memory it's allowed to, and call only approved helpers. DTrace (Solaris, later macOS and FreeBSD) pioneered this with a restricted language; Linux generalized it with eBPF.
-
-### In Linux
-
-**eBPF** programs attach to a tracepoint, kprobe, fentry, uprobe, perf event, network hook or security hook. Android loads eBPF programs at boot and uses them in production: `netd` filters sockets and collects per-app network statistics, `time_in_state` tracks time per CPU frequency for power estimates, and `gpu_mem` tracks GPU memory per process ([AOSP](https://source.android.com/docs/core/architecture/kernel/bpf)).
-
-```mermaid
-sequenceDiagram
-  participant U as User tool (bpftrace)
-  participant K as Kernel: bpf() syscall
-  participant V as Verifier
-  participant J as JIT
-  participant H as Hook (e.g. kprobe:vfs_read)
-  participant M as BPF map
-  U->>K: load bytecode + create maps
-  K->>V: check every path
-  V-->>K: proven safe, or rejected with a reason
-  K->>J: compile to native code
-  U->>K: attach program to hook
-  H->>M: on each event: update count / histogram
-  U->>M: read summary periodically
-```
-*Figure 5.3: eBPF's safety comes from the verifier step. A program that might loop forever or read out of bounds never loads.*
-
-- **`bpf()`** (the one system call that loads programs, creates maps and attaches them) is the whole user/kernel interface.
-- **The verifier** walks every path through the program and rejects it unless it can prove: bounded execution, no out-of-bounds memory access, no uninitialised reads, and only allowed helper calls. Loading usually needs `CAP_BPF`/root on production systems.
-- **Maps** are kernel-side key/value stores (hash, array, per-CPU, ring buffer) shared between the program and user space.
-- **BTF and CO-RE** ("compile once, run everywhere"): the kernel describes its own struct layouts, so one compiled tool works across kernel versions without kernel headers.
-
-**bpftrace** is the awk-like language for eBPF one-liners ([reference](https://github.com/bpftrace/bpftrace/blob/master/man/adoc/bpftrace.adoc)). `@name[key]` is a map; `count()` and `hist()` aggregate; `/filter/` guards a probe.
-
-```sh
-# Syscalls per process
-bpftrace -e 'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); }'
-
-# Latency histogram of vfs_read() (the generic file-read entry point), in ns
-bpftrace -e 'kprobe:vfs_read { @start[tid] = nsecs; }
-  kretprobe:vfs_read /@start[tid]/ {
-    @ns = hist(nsecs - @start[tid]); delete(@start[tid]); }'
-
-# Who takes major page faults (faults that had to read from storage)
-bpftrace -e 'software:major-faults:1 { @[comm] = count(); }'
-
-# Who ends up doing memory reclaim themselves (a classic stutter cause)
-bpftrace -e 'tracepoint:vmscan:mm_vmscan_direct_reclaim_begin { @[comm] = count(); }'
-
-# On-CPU stacks of one process at 99 Hz (feed to a flame graph)
-bpftrace -e 'profile:hz:99 /pid == 1234/ { @[kstack, ustack] = count(); }'
-```
-
-The **bcc** collection packages common tools (on Debian/Ubuntu they carry a `-bpfcc` suffix): `runqlat` (run-queue latency histogram), `offcputime` (stacks where threads blocked, and for how long), `biolatency` (block I/O latency), `execsnoop` and `opensnoop` (every exec and open).
-
-**Other tracers the posting names.** Know one line each:
-
-| Tool | Mechanism | Best for |
-| --- | --- | --- |
-| ftrace / trace-cmd / Perfetto | Built-in tracepoints and function hooks into per-CPU rings | Timelines of scheduling, IRQs, latency; always available |
-| perf | PMU counters and sampling | CPU profiles, hardware counters, flame graphs |
-| bpftrace / bcc | eBPF programs aggregating in the kernel | Ad-hoc questions in production: histograms, counts by stack |
-| LTTng | Its own low-overhead per-CPU rings for kernel *and* user-space events | Long captures correlating app and kernel events, analysed later in Trace Compass |
-| SystemTap | Scripts compiled into a kernel module | Legacy; heavy (loads a module). eBPF does the same job more safely |
+*Figure 5.6: in Linux, every tracer is a hook (left) feeding a buffer or a program (middle) that a tool reads (right). Any hook can feed any of the three: one tracepoint can be recorded by ftrace and counted by eBPF at the same time.*
 
 ## 5.6 Reading an oops
 
 ### The concept
 
-When a user process faults, the kernel kills it and can write a core dump. When the **kernel itself** faults, there is nothing underneath to clean up, so it prints a report and either kills the current task and limps on, or halts and reboots (a **panic**; Windows' bug check, the "blue screen", is the same idea). Every kernel crash report answers the same four questions:
+**What it is.** A kernel crash report is the text the kernel prints when its *own* code does something illegal: reads an address that isn't mapped, executes an invalid instruction, or fails one of its internal consistency checks.
 
-1. **What** went wrong (bad address, invalid instruction, failed assertion).
-2. **Where** (the instruction address, as function + offset).
-3. **How we got here** (the call stack), and in what context (which task, which CPU, in an interrupt or not).
-4. **Is it the first?** Later crashes are often fallout from the first.
+**Why it exists.** When an application crashes, the kernel is still healthy: it kills the process and can save a **core dump** (a file holding the process's memory, for a debugger). When the kernel itself crashes, there's nothing underneath to clean up. The report is the evidence, printed while the kernel can still print.
+
+**What happens next.** The kernel either kills the thread that was running and limps on, or stops entirely and reboots: a **panic**. Windows' bug check, the "blue screen", is the same idea.
+
+**What every report answers.**
+
+1. **What** went wrong: a bad address, an invalid instruction, a failed check.
+2. **Where**: the instruction's address, shown as function name + offset.
+3. **How we got here**: the call stack, plus the context (which process, which CPU, whether it was handling an interrupt).
+4. **Is it the first?** A damaged kernel often crashes again. Later reports are usually fallout, so you always debug the first one.
 
 ### In Linux
 
-An **oops** is the kernel's report that it hit a fault or bug it can't handle in kernel code. The faulting task is killed; the kernel may keep running in a damaged state, which is why devices set `panic_on_oops=1` (turn any oops into a panic and reboot, so a corrupted kernel doesn't limp on). Here is an arm64 oops from a driver's `ioctl` handler, in the format a 6.6 kernel prints (newer kernels add a `UID:` field to the `CPU:` line), annotated.
+An **oops** is Linux's kernel crash report. After an oops, the thread that hit it is killed, but the kernel may keep running with damaged data structures. That's why devices usually boot with `panic_on_oops=1`, which turns any oops into a panic and a reboot.
+
+To read the arm64 example below, you need three pieces of background:
+
+- **Exception levels.** arm64 runs code at privilege levels. EL0 runs applications, EL1 runs the kernel, EL2 runs the hypervisor (KVM lives here), and EL3 runs the secure firmware.
+- **Abort.** An abort is arm64's name for a failed memory access. The CPU records why it failed in the **ESR** (Exception Syndrome Register), which the oops decodes for you.
+- **Registers.** `pc` is the program counter (the instruction that faulted). `lr` is the link register: the return address, which points into the caller. `x0`–`x30` are the general registers, and `x0` holds a function's first argument.
+
+This is an oops from a driver's `ioctl` handler, in the format a 6.6 kernel prints (newer kernels add a `UID:` field to the `CPU:` line), annotated:
 
 ```text
 Unable to handle kernel NULL pointer dereference at virtual address 0000000000000010  ①
@@ -293,18 +498,18 @@ Code: f9400c13 b4000153 f9400a60 aa1303e1 (b9401000)        ⑩
 ---[ end trace 0000000000000000 ]---
 ```
 
-1. **What happened.** A read of address `0x10`. A tiny address almost always means a NULL struct pointer plus a field offset: look for a field 16 bytes into the struct.
-2. **Why the CPU faulted.** `ESR` is arm64's exception syndrome register. `DABT (current EL)` = data abort taken in the kernel itself; `level 0 translation fault` = no page-table entry at the very first level, i.e. nothing mapped there at all (the pgd line below confirms it is zero).
-3. **`WnR = 0`:** it was a read, not a write.
-4. **`[#1]`:** the first oops since boot. Later ones are often fallout; always debug the first. `PREEMPT SMP` are build options.
-5. **Context and taint.** Process `sensord`, PID 612, on CPU 2. Taint `O` = an out-of-tree module is loaded. Watch for `W` (an earlier `WARN_ON()` fired, so look further up the log) and `P` (proprietary module).
-6. **Where.** `pc` (program counter) is 0x24 bytes into `sensor_ioctl`, which is 0x80 bytes long, in module `demo_sensor`.
-7. **Who called it.** `lr` (link register, the return address) is the syscall dispatcher.
-8. **The NULL.** `x0` holds the first argument/temporary; it is zero, matching the faulting address.
-9. **How we got here.** Read bottom-up: user space at EL0 (`el0t_64_sync`) made a system call, which dispatched `ioctl` to the driver. So this is process context; the driver may sleep here.
-10. **The instructions.** The bytes around `pc`; the one in parentheses faulted. `b9401000` is `ldr w0, [x0, #16]`: load 4 bytes from 16 past `x0`. `scripts/decodecode` turns this line into assembly.
+1. **What happened.** The kernel read address `0x10`. The kernel deliberately leaves the lowest addresses unmapped, so that following a NULL pointer faults instead of silently reading garbage. C compiles `p->field` to "load from address `p` + the field's offset", so if `p` is NULL the address is just the offset. A tiny address like `0x10` therefore almost always means a NULL struct pointer and a field 16 bytes in.
+2. **Why the CPU faulted.** `DABT (current EL)` means a data abort (a failed load or store) taken while already in the kernel. `level 0 translation fault` means the very first level of the page table had no entry, so nothing at all is mapped near that address. The `pgd=0` line below confirms it; the pgd is the top-level page table.
+3. **`WnR = 0`** ("write not read") says it was a read, not a write.
+4. **`[#1]`** means this is the first oops since boot. Later ones are often fallout, so always debug the first. `PREEMPT SMP` are build options: a preemptible kernel with multi-CPU support.
+5. **Context and taint.** It happened in process `sensord`, PID 612, on CPU 2. A **taint flag** records something that makes the kernel's state less trustworthy for debugging. `O` means an out-of-tree module (one not shipped with the kernel source) is loaded. Watch for `W`: an earlier `WARN_ON()` fired, meaning some kernel check printed a warning and carried on. Look further up the log for it. `P` means a proprietary module is loaded.
+6. **Where.** `pc` is 0x24 bytes into `sensor_ioctl`, a function 0x80 bytes long, in the module `demo_sensor`.
+7. **Who called it.** `lr` points into the system-call dispatcher. `pstate` is the CPU's status flags, which you can ignore on a first read.
+8. **The NULL.** `x0` is zero, which matches the faulting address being 0 + 0x10.
+9. **How we got here.** The trace lists the innermost function first, so read it bottom-up to follow time forwards. The application at EL0 (`el0t_64_sync`) made a system call (`el0_svc`), which dispatched `ioctl` to the driver. So the driver was running in **process context**: on behalf of a process that made a system call, not inside an interrupt handler. Code in process context is allowed to sleep, because there's a thread (`sensord`'s) whose state the scheduler can save and resume later. An interrupt handler borrows whatever thread was running, so it has nothing of its own to put to sleep.
+10. **The instructions.** `Code:` shows the machine instructions around `pc`; the one in parentheses faulted. `b9401000` is `ldr w0, [x0, #16]`: load 4 bytes from 16 bytes past `x0`. The kernel script `scripts/decodecode` turns this line into assembly for you.
 
-**Turn it into a source line** (needs the module or `vmlinux` built with debug info):
+**Turn the address into a source line.** You need the module, or `vmlinux` (the uncompressed kernel binary with its symbol table), built with debug information:
 
 ```sh
 ./scripts/faddr2line drivers/misc/demo_sensor.ko sensor_ioctl+0x24/0x80
@@ -312,41 +517,64 @@ Code: f9400c13 b4000153 f9400a60 aa1303e1 (b9401000)        ⑩
 ./scripts/decode_stacktrace.sh vmlinux . drivers/misc < oops.txt
 ```
 
-On x86 the same report starts `BUG: kernel NULL pointer dereference, address: 0000000000000010` and the location is on the `RIP:` line; the reading is identical. For a full memory snapshot, **kdump** boots a second, reserved kernel on panic to save memory as `/proc/vmcore`, which you inspect with `crash` or **drgn** (a Python-scriptable debugger for live kernels and dumps). kdump reserves a chunk of RAM, so it's common in development and rare on memory-tight devices. For user-space crashes and build-ID symbolication on a server, see Chapter 18.
+`faddr2line` prints the file and line for one function+offset. `decode_stacktrace.sh` rewrites a whole oops with file:line next to each frame.
+
+On x86 the same report starts `BUG: kernel NULL pointer dereference, address: 0000000000000010`, and the location is on the `RIP:` line; the reading is identical.
+
+**When the log isn't enough.** **kdump** keeps a second, small kernel loaded in reserved memory. On a panic, the crashed kernel jumps straight into it, and that kernel saves the crashed kernel's whole memory as the file `/proc/vmcore`. You then inspect the dump offline with `crash` or **drgn**, a debugger you script in Python that works on both live kernels and dumps. kdump permanently reserves RAM for the second kernel, so it's common in development and rare on memory-tight devices. For application crashes and server-side symbolication, see Chapter 18.
 
 ## 5.7 Where's my latency: on-CPU vs off-CPU
 
 ### The concept
 
-Any slow request's wall-clock time splits into kinds, and each needs a different tool. The most common interview mistake is to use only a CPU profiler.
+**What it is.** Splitting a slow operation's wall-clock time by what the thread was doing during it. Every moment, a thread is in one of three states:
 
-![Figure 5.4: running, runnable, blocked](../figures/fig-5-4-thread-time.svg)
-*Figure 5.4: the same 40 ms request split by thread state. A CPU profile only sees the green part.*
+- **Running:** on a CPU, executing its code.
+- **Runnable:** ready to run and waiting in the scheduler's **run queue** (the list of threads waiting for a CPU) because the CPU is busy.
+- **Blocked:** asleep, and the scheduler won't run it until the thing it waits for arrives.
 
-1. **Running (on-CPU):** the code itself is slow.
-2. **Runnable, waiting for a CPU:** the thread was woken but other work held the CPU. Fixes are about priority, CPU placement and who else is running.
-3. **Blocked (off-CPU):** asleep waiting for a lock, I/O, a page read from storage, or memory reclaim. Record **off-CPU stacks** (where it went to sleep, and for how long); the stack names the cause.
-4. **Interrupts or preemption off:** if even a high-priority thread waits, something held the CPU with preemption disabled.
+**Why it matters.** Each state has a different cause and a different fix, and the most common interview mistake is to reach only for a CPU profiler. A profiler samples running code. A thread that is blocked or runnable isn't running, so it never shows up.
 
-**Flame graphs.** A **flame graph** draws thousands of sampled stacks as one picture ([Brendan Gregg](https://www.brendangregg.com/flamegraphs.html)). Each box is a function; it sits on top of its caller; its width is the fraction of samples containing it. The same picture works for off-CPU stacks weighted by time blocked.
+**A concrete example.** A tap on the screen takes 40 ms to respond. Splitting the UI thread's time:
 
-![Figure 5.5: how to read a flame graph](../figures/fig-5-5-flame-graph.svg)
-*Figure 5.5: read widths, not order. The x-axis is sorted alphabetically, not by time. A wide box with nothing on top (a "plateau") is where the CPU actually spends time.*
+1. 12 ms **running**: the code itself (layout, drawing). A CPU profile shows this part, and the fix is faster code.
+2. 8 ms **runnable**: the thread was woken but a background job held the CPU. The fix is about priority, which CPU it runs on, and what else is running.
+3. 16 ms **blocked**: asleep waiting for something. Common causes on a device:
+   - a lock another thread held,
+   - storage I/O, including a **major page fault**: the page the thread touched had to be read from storage first,
+   - **memory reclaim**: free memory ran low, and the kernel made this thread free some memory (by evicting cached file data, for example) before giving it any.
+   To find which, record **off-CPU stacks**: the call stack at the moment the thread went to sleep, and how long it slept. The stack names the cause.
+4. A fourth case is rarer. If even a high-priority runnable thread waits a long time, some kernel code held that CPU with interrupts or preemption disabled (section 5.3).
+
+![Figure 5.7: running, runnable, blocked](../figures/fig-5-4-thread-time.svg)
+*Figure 5.7: the same 40 ms request split by thread state. A CPU profile only sees the green part. The tool names in each box are explained in sections 5.3 to 5.5.*
+
+**Flame graphs.** A **flame graph** draws thousands of sampled call stacks as one picture ([Brendan Gregg](https://www.brendangregg.com/flamegraphs.html)).
+
+- Each box is a function, and it sits on top of the function that called it.
+- A box's width is the fraction of samples whose stack contained that function.
+- Left-to-right order is alphabetical, not time. The tool sorts stacks so that identical callers sit next to each other and merge into one wide box; ordering by time would chop each function into thousands of slivers.
+- A wide box with nothing on top, a "plateau", is code that was itself on the CPU, because nothing above it means the sampled stacks ended there: no callee was running. That's where to optimise.
+
+The same picture works for off-CPU stacks, with widths weighted by time spent blocked instead of by sample count.
+
+![Figure 5.8: how to read a flame graph](../figures/fig-5-5-flame-graph.svg)
+*Figure 5.8: read widths, not order. A wide box with nothing on top (a "plateau") is where the CPU actually spends time.*
 
 ### In Linux
 
 | Kind of time | Tools |
 | --- | --- |
-| Running | `perf record -g` + flame graph; `perf stat` to tell compute from memory stalls |
-| Runnable | `runqlat`, `perf sched latency`, or the gap between `sched_wakeup` and the next `sched_switch` to that thread |
+| Running | `perf record -g` + flame graph; `perf stat` to tell computing from waiting on memory |
+| Runnable | `runqlat`, `perf sched latency`, or the gap between `sched_wakeup` and the next `sched_switch` onto that thread |
 | Blocked | `offcputime` (off-CPU stacks), off-CPU flame graph |
-| IRQs/preemption off | ftrace `irqsoff` / `preemptoff` tracers (5.3) |
+| Interrupts/preemption off | ftrace `irqsoff` / `preemptoff` tracers (5.3) |
 
 ```sh
 # CPU flame graph (FlameGraph scripts from github.com/brendangregg/FlameGraph)
 perf record -F 99 -a -g -- sleep 30
-perf script > out.perf
-./stackcollapse-perf.pl out.perf > out.folded
+perf script > out.perf                       # samples as text
+./stackcollapse-perf.pl out.perf > out.folded   # one line per unique stack + count
 ./flamegraph.pl out.folded > cpu.svg
 
 # Off-CPU flame graph: where threads block, weighted by time blocked
@@ -354,25 +582,65 @@ offcputime -df -p "$PID" 30 > out.offcpu
 ./flamegraph.pl --color=io --countname=us < out.offcpu > offcpu.svg
 ```
 
-**Interview angle:** "A thread is slow but `perf` shows it idle." It's blocked, not computing; switch to scheduler events and off-CPU stacks.
+**Interview angle:** "A thread is slow but `perf` shows it idle." It's blocked, not computing. Switch to scheduler events (`sched_switch`, `sched_wakeup`) and off-CPU stacks.
 
 ## 5.8 Sanitizers and hang detectors
 
-### The concept
+### The concept: sanitizers
 
-**Dynamic checkers** instrument a program so bugs fail loudly at the bad access instead of corrupting memory silently. You know the user-space versions: AddressSanitizer, ThreadSanitizer, LeakSanitizer. The techniques carry over to a kernel:
+**What it is.** A **sanitizer** (or dynamic checker) is a special build of a program that adds a check before risky operations, so a bug fails loudly at the bad access instead of silently corrupting memory. You likely know the user-space ones: AddressSanitizer (ASan), ThreadSanitizer (TSan) and LeakSanitizer.
 
-- **Shadow memory:** a side table records which bytes are valid; a check before every load and store catches use-after-free and out-of-bounds.
-- **Lock-order graph:** record every order in which locks are ever taken; a cycle predicts a deadlock even if the timing never produced one.
-- **Race detection:** watch memory locations and report two CPUs touching one concurrently without synchronization.
-- **Leak scanning:** like a garbage collector, find allocations nothing points to.
-- **Hardware memory tagging:** the CPU stores a small tag per memory granule and in each pointer, and faults on a mismatch. Cheap enough for production.
+**Why it exists.** Memory bugs in C usually don't crash where they happen. A driver writes past the end of a buffer, the corruption sits there, and an unrelated subsystem crashes an hour later. A sanitizer catches the write itself.
 
-**Hang detectors** are watchdog timers that something healthy keeps resetting: if a CPU stops scheduling, stops taking timer interrupts, or a thread stays asleep too long, the timer fires and the OS dumps stacks (or reboots).
+The bug classes, each with a one-line example:
 
-### In Linux
+- **Out-of-bounds:** reading `buf[64]` from a 64-byte buffer.
+- **Use-after-free:** reading through a pointer after the memory was freed, and maybe reused for something else.
+- **Data race:** two CPUs access the same variable at the same time, at least one writes, and no lock orders them.
+- **Deadlock:** two threads each hold a lock the other needs, so both wait forever.
+- **Leak:** memory that was allocated and is no longer referenced, so it can never be freed.
 
-These are kernel build options that make bugs fail loudly and early. Run them in CI and under the fuzzer **syzkaller** (feeds random system-call sequences to a sanitizer-enabled kernel); any new `ioctl` you add should get a syzkaller description.
+The techniques, which carry over from user space to a kernel:
+
+- **Shadow memory** (for out-of-bounds and use-after-free). The checker keeps a side table with one byte describing each 8 bytes of memory: valid, partly valid, or forbidden (freed, or a guard zone around a buffer). 8 bytes works as the unit because allocations start on 8-byte boundaries, so any 8-byte chunk is either fully valid, fully forbidden, or valid for its first k bytes, and one byte can say which. The compiler inserts a check before every load and store. Example: a driver frees a 64-byte object and later reads 8 bytes at offset 16. The shadow byte for that address says "freed", so the check reports a use-after-free on that exact instruction.
+- **Lock-order graph** (for deadlocks). Every time code takes lock B while holding lock A, the checker records the edge "A before B". If it ever sees "B before A" too, that's a cycle. Two threads running those paths at the same time could deadlock, so it reports the problem even though the timing never actually produced the hang (Figure 5.9).
+- **Race detection.** Watch a memory location for a short window; if another CPU accesses it without synchronisation during that window, report a race.
+- **Leak scanning.** Like a garbage collector: scan memory for anything that looks like a pointer to each allocation, and report allocations nothing points to.
+- **Hardware memory tagging.** The CPU stores a small tag for each 16 bytes of memory and puts a matching tag in the unused top bits of each pointer. (A 64-bit pointer has spare top bits because a phone uses at most 48 or so bits of address.) Every access compares the two and faults on a mismatch. Because the hardware does the check alongside the access, it's cheap enough to leave on in shipped devices.
+
+```mermaid
+flowchart LR
+  subgraph T1["Path 1: open()"]
+    A1["take lock A"] --> B1["then take lock B"]
+  end
+  subgraph T2["Path 2: interrupt thread"]
+    B2["take lock B"] --> A2["then take lock A"]
+  end
+  B1 -.-> G["Recorded order:<br/>A before B<br/>B before A<br/>= a cycle"]
+  A2 -.-> G
+  G --> R["Report: possible deadlock<br/>with both call stacks"]
+```
+*Figure 5.9: a lock-order checker only needs to see each path once, at any time. A cycle in the "taken before" graph is a deadlock waiting for the wrong timing.*
+
+**What it costs.** Shadow memory uses extra RAM (one shadow byte per 8 bytes is 1/8 of memory, 1 GB on an 8 GB device) and slows everything because every load and store runs extra check instructions, so it's for testing. Tagging and sampling-based checkers are cheap enough for production.
+
+### The concept: hang detectors
+
+**What it is.** A hang detector is a **watchdog**: a timer that healthy code keeps resetting ("petting"). If the timer ever expires, something stopped making progress, and the detector prints call stacks or reboots the device.
+
+**Why it exists.** A hang produces no crash and no log. Without a watchdog, a stuck device just sits there, and you learn nothing.
+
+**Three different kinds of "stuck":**
+
+1. A CPU runs kernel code in a loop and never lets the scheduler run anything else.
+2. A CPU sits with interrupts disabled, so even timer interrupts can't get in.
+3. A thread sleeps waiting for something that never comes, for example a lock nobody releases.
+
+Each needs a different watchdog, because the thing that would pet the timer is different in each case.
+
+### In Linux: sanitizers
+
+These are kernel build options. Run them in CI (the automated test system) and under **syzkaller**, Google's kernel **fuzzer**. A fuzzer generates huge numbers of random but well-formed system-call sequences and runs them against a sanitizer-enabled kernel until something trips a check. Any new `ioctl` you add should get a syzkaller description, so the fuzzer knows its argument layout.
 
 | Tool | Finds | Cost | Where |
 | --- | --- | --- | --- |
@@ -380,10 +648,10 @@ These are kernel build options that make bugs fail loudly and early. Run them in
 | KASAN hardware tags (Arm MTE) | Same, probabilistically | Low | Production |
 | KFENCE | Heap errors, by sampling allocations into guarded pages | Near zero | Production |
 | KCSAN (`CONFIG_KCSAN`) | Data races | Significant | CI |
-| lockdep (`CONFIG_PROVE_LOCKING`) | Lock-order and IRQ-safety bugs | Moderate | CI, development |
+| lockdep (`CONFIG_PROVE_LOCKING`) | Lock-order and interrupt-safety bugs | Moderate | CI, development |
 | kmemleak (`CONFIG_DEBUG_KMEMLEAK`) | Unreferenced allocations | Moderate | Development |
 
-- **KASAN** is ASan for the kernel: shadow memory plus a compiler-inserted check before every load/store ([docs](https://docs.kernel.org/dev-tools/kasan.html)). A report gives three stacks: the bad access, where the object was allocated, and where it was freed. That last stack is what makes use-after-free bugs fixable.
+- **KASAN** (Kernel Address Sanitizer) is ASan for the kernel: shadow memory plus a compiler-inserted check before every load and store ([docs](https://docs.kernel.org/dev-tools/kasan.html)). A report gives three stacks: the bad access, where the object was allocated, and where it was freed. That last stack is what makes use-after-free bugs fixable. "slab" in the report means the kernel's allocator for small objects (the kernel's `malloc`, called `kmalloc`).
 
   ```text
   BUG: KASAN: slab-use-after-free in sensor_read+0x58/0xb0 [demo_sensor]
@@ -395,81 +663,163 @@ These are kernel build options that make bugs fail loudly and early. Run them in
    freed 64-byte region [ffff0000c51a3e00, ffff0000c51a3e40)
   ```
 
-- **Arm MTE** (memory tagging) stores a 4-bit tag per 16 bytes of memory and a matching tag in the pointer's top bits; a mismatch faults. On a device, that turns silent heap corruption into a crash report from the field (Chapter 8 covers MTE as a security feature).
-- **KCSAN** and **lockdep** are covered in section 2.11. A lockdep report starts `WARNING: possible circular locking dependency detected` and names both locks and where each was taken.
-- **kmemleak** periodically scans memory for pointers to each allocation, like a garbage collector; objects nothing points to are reported: `echo scan > /sys/kernel/debug/kmemleak; cat /sys/kernel/debug/kmemleak`.
+  Reading it: task 612 read 8 bytes from an object that task 590 freed in `sensor_release`. So one process closed the device while another was still reading through it, and the fix is reference counting on that object.
 
-**Hang detectors** ([docs](https://docs.kernel.org/admin-guide/lockup-watchdogs.html)). Each catches a different "stuck":
+- **KFENCE** (Kernel Electric Fence) catches the same bugs at almost no cost by sampling. Every so often (every 100 ms by default), it places one allocation on its own page surrounded by unmapped guard pages, so an overflow or a later access after free faults immediately. It catches only a sample of bugs, but across millions of devices that's plenty.
+- **Arm MTE** (Memory Tagging Extension) is the hardware tagging from the concept section: a 4-bit tag per 16 bytes of memory and a matching tag in the pointer's top bits. 4 bits give only 16 tag values, so a stale or stray pointer has a 1-in-16 chance of carrying the right tag by luck. Each bad access is caught with probability about 15/16 ≈ 94%, which is why the table says "probabilistically". On a device, it turns silent heap corruption into a crash report from the field. Chapter 8 covers MTE as a security feature.
+- **KCSAN** (Kernel Concurrency Sanitizer) finds data races by watching memory locations, and **lockdep** is the lock-order checker from Figure 5.9. Both are covered in section 2.11. A lockdep report starts `WARNING: possible circular locking dependency detected` and shows both locks and where each was taken.
+- **kmemleak** scans memory for pointers to each allocation, like a garbage collector, and reports objects nothing points to: `echo scan > /sys/kernel/debug/kmemleak; cat /sys/kernel/debug/kmemleak`. `/sys/kernel/debug` is **debugfs**, a pseudo-filesystem for kernel debugging knobs; it's usually not mounted on production devices.
+
+### In Linux: hang detectors
+
+The lockup detectors are built around a **high-resolution timer** (hrtimer), a precise per-CPU timer interrupt ([docs](https://docs.kernel.org/admin-guide/lockup-watchdogs.html)). `watchdog_thresh` (default 10 s) sets the thresholds. The hard-lockup check also uses a **non-maskable interrupt (NMI)**: an interrupt that kernel code can't disable, here generated by a performance counter.
+
+```mermaid
+sequenceDiagram
+  participant W as Watchdog thread<br/>(highest priority, per CPU)
+  participant T as hrtimer interrupt<br/>every 4 s
+  participant N as NMI from a perf counter<br/>every 10 s
+  T->>W: wake up and update<br/>your timestamp
+  W->>W: timestamp = now
+  T->>T: timestamp older than 20 s?<br/>yes: soft lockup
+  T->>T: count my own interrupts
+  N->>N: has the hrtimer count moved<br/>since last time? no: hard lockup
+```
+*Figure 5.10: two layers of petting. The timer interrupt checks that the scheduler still runs threads (soft lockup); a non-maskable interrupt checks that the timer interrupt itself still fires (hard lockup).*
+
+How each detector works, step by step:
+
+1. **Soft lockup.** Every 4 s (2 × `watchdog_thresh` / 5, so it gets five chances inside each 20 s window), the per-CPU hrtimer interrupt wakes a top-priority watchdog thread on that CPU, and the thread writes "now" into a per-CPU timestamp. The timer interrupt also checks that timestamp. If it is older than 2 × `watchdog_thresh` = 20 s, the watchdog thread hasn't been allowed to run for 20 s. A top-priority thread would run at the very next scheduling point, so the CPU must be stuck in kernel code that never reaches one. The usual cause is a long kernel loop that never calls `cond_resched()`, the call that says "let the scheduler run something else here if needed".
+2. **Hard lockup.** If interrupts are off, the hrtimer itself can't fire. So a **non-maskable interrupt (NMI)**, an interrupt that can't be disabled, generated by a performance counter, arrives every `watchdog_thresh` seconds and checks whether that CPU's hrtimer interrupt count has moved. If it hasn't, the CPU is spinning with interrupts off. On systems without NMI-capable counters, each CPU instead watches a "buddy" CPU's timer count.
+3. **Hung task.** A kernel thread, `khungtaskd`, periodically scans for threads in **uninterruptible sleep** (shown as state `D` in `ps`): a sleep that signals, even `kill -9`, can't end, used while waiting for I/O or certain locks. If a thread has stayed in `D` without being scheduled for 120 s (the default), it prints that thread's stack. The limit is long because a legitimate wait on slow storage can take many seconds, and a short limit would produce false alarms.
+4. **RCU stall.** **RCU** (read-copy-update, Chapter 2) lets readers access shared data without locks. A writer that removes data must wait for a **grace period**, until every CPU has passed a point where it can't still be reading the old copy, before it frees the old copy. If one CPU sits in a non-preemptible section for ~21 s (the default limit), it never passes such a point, so the grace period can't end and memory can't be freed. The detector reports which CPU or task is blocking it.
 
 | Detector | Fires when | Typical message | Usual cause |
 | --- | --- | --- | --- |
-| Soft lockup | A CPU runs kernel code ~20 s (2 × `watchdog_thresh`) without scheduling | `watchdog: BUG: soft lockup - CPU#2 stuck for 22s!` | Kernel loop with no `cond_resched()` |
+| Soft lockup | A CPU runs kernel code ~20 s without scheduling | `watchdog: BUG: soft lockup - CPU#2 stuck for 22s!` | Kernel loop with no `cond_resched()` |
 | Hard lockup | A CPU takes no timer interrupts ~10 s | `Watchdog detected hard LOCKUP on cpu 3` | Spinning with interrupts off |
-| Hung task | A task in uninterruptible sleep (`D` state) 120 s | `INFO: task sensord:612 blocked for more than 120 seconds.` | Deadlock, lost wakeup, stuck I/O |
+| Hung task | A thread in `D` state 120 s | `INFO: task sensord:612 blocked for more than 120 seconds.` | Deadlock, lost wakeup, stuck I/O |
 | RCU stall | A CPU blocks an RCU grace period ~21 s | `rcu: INFO: rcu_preempt detected stalls on CPUs/tasks` | Long non-preemptible section (Chapter 2) |
 
-When a device is hung but responsive to a key or serial console, **SysRq** dumps state: `echo t > /proc/sysrq-trigger` (all tasks' stacks), `w` (only blocked tasks), `l` (backtrace on every CPU). For a hang that kills everything, the **hardware watchdog** resets the device, and the bootloader records the reset reason.
+**When a device is hung but still responds to a key combination or serial console,** the **magic SysRq** feature dumps state on demand. Writing a letter to `/proc/sysrq-trigger` does the same as the key:
+
+- `echo t > /proc/sysrq-trigger` prints every task's stack.
+- `w` prints only blocked tasks.
+- `l` prints a backtrace on every CPU.
+
+For a hang that kills everything, a **hardware watchdog** (a timer in the chip itself that software must pet every few seconds) resets the device, and the bootloader records the reset reason.
 
 ## 5.9 Debugging a shipped device
 
 ### The concept
 
-You can't attach a debugger to a customer's device, so observability is designed in from the start. A device OS needs:
+**What it is.** Designing a product so that a crash or hang on a customer's device leaves enough evidence to fix it, without anyone attaching a debugger.
 
-- **Evidence that survives the crash:** the last kernel log kept somewhere a reboot doesn't wipe (reserved RAM or flash).
-- **A crash policy:** reboot fast after a kernel crash rather than limp on corrupted, and let a **hardware watchdog** reset a fully hung device and record why.
-- **A flight recorder:** a small always-on trace ring of scheduler and power events, dumped when jank or a watchdog fires.
-- **Off-device symbolication:** ship stripped binaries; reports carry build IDs and raw addresses that a server matches to stored symbols (Chapter 18). iOS and Android crash reporting both work this way.
+**Why it exists.** You'll never see most field bugs on your desk. By the time a bug report arrives, the device has rebooted, and anything held only in RAM is gone, unless you planned for it.
+
+A device OS needs:
+
+- **Evidence that survives the crash:** the last kernel log kept somewhere a reboot doesn't wipe, such as reserved RAM or flash.
+- **A crash policy:** after a kernel crash, reboot fast rather than limp on with corrupted state. Let a **hardware watchdog** reset a fully hung device and record why.
+- **A flight recorder:** a small always-on trace ring of scheduler and power events, saved when the UI stutters or a watchdog fires.
+- **Off-device symbolication:** ship binaries without debug symbols (smaller, and they reveal less). Crash reports carry each binary's **build ID** (a unique hash stamped into it at build time) plus raw addresses, and a server matches them to stored symbols (Chapter 18). iOS and Android crash reporting both work this way.
 - **Telemetry with privacy:** aggregate on the device and upload counters and histograms, not raw events or user content (section 12.4).
-- **Regression gates:** run the same workload on real hardware for every build, compare distributions (not means) of boot time, memory, latency and power, and block the release on a significant change.
+- **Regression gates:** for every build, run the same workload on real hardware and compare distributions (not just averages) of boot time, memory, latency and power. Block the release on a significant change.
 
 ### In Linux
 
-- **pstore/ramoops.** A region of RAM is reserved (in the device tree) and never cleared on a warm reboot. On a panic or oops, the kernel writes the tail of its log there; after reboot, the records appear as files in `/sys/fs/pstore/` (`dmesg-ramoops-0`, `console-ramoops-0`, and `pmsg-ramoops-0` for user-space messages). Enable ECC on the region because a watchdog reset can corrupt part of it ([docs](https://docs.kernel.org/admin-guide/ramoops.html)).
+**pstore/ramoops** keeps the last kernel log across a reboot ([docs](https://docs.kernel.org/admin-guide/ramoops.html)). **pstore** ("persistent store") is the kernel's generic layer for saving crash data somewhere that survives a reboot. **ramoops** is its back end that uses a reserved piece of RAM. It works because a *warm* reboot (a reset without cutting power) doesn't clear RAM.
 
-  On a device it's a `ramoops` node under `reserved-memory` in the device tree, with `record-size`, `console-size`, `pmsg-size` and `ecc-size` properties.
+Following one crash through:
 
-- **Panic policy.** `panic_on_oops=1` and `kernel.panic=5` (reboot 5 s after a panic): a crashed kernel reboots quickly, and pstore holds the evidence.
-- **Flight recorder:** an ftrace instance or a Perfetto ring buffer of `sched` and power events, always on.
-- **Turn on debug prints in the field without a rebuild:** **dynamic debug** enables `pr_debug()` (a debug print compiled in but off by default) per file or module: `echo 'module demo_sensor +p' > /sys/kernel/debug/dynamic_debug/control`.
+1. At boot, the device tree (the hardware description passed to the kernel; section 7.6) reserves a region of RAM with a `ramoops` node under `reserved-memory`. Its `record-size`, `console-size`, `pmsg-size` and `ecc-size` properties split the region up.
+2. A driver bug causes an oops, and `panic_on_oops=1` turns it into a panic.
+3. The panic code copies the tail of the kernel log into the reserved region.
+4. `kernel.panic=5` makes the kernel reboot 5 s after the panic. Alternatively, if the kernel was too broken even for that, the hardware watchdog resets the chip.
+5. On the next boot, the kernel finds valid records in the region and exposes them as files in `/sys/fs/pstore/`: `dmesg-ramoops-0` is the crash log, `console-ramoops-0` the previous boot's console output, and `pmsg-ramoops-0` messages written by user space.
+6. A crash-reporting service uploads those files and deletes them.
+
+```mermaid
+sequenceDiagram
+  participant K as Kernel (boot 1)
+  participant R as Reserved RAM
+  participant W as Hardware watchdog / reboot
+  participant K2 as Kernel (boot 2)
+  participant S as Crash reporter
+  K->>K: oops, then panic
+  K->>R: copy tail of kernel log
+  K->>W: reboot after 5 s<br/>(or watchdog resets a hung chip)
+  W->>K2: warm reset, RAM keeps its contents
+  K2->>R: find valid records
+  K2->>S: files in /sys/fs/pstore/
+  S->>S: upload, then delete
+```
+*Figure 5.11: pstore relies on RAM surviving a warm reset. Turn on error correction (the `ecc-size` property) for the region: the ramoops docs note that after a watchdog reset the RAM "may be somewhat corrupt, but usually it is restorable", and error-correcting codes let the kernel repair small damage instead of discarding the record.*
+
+Other Linux pieces:
+
+- **Panic policy.** `panic_on_oops=1` and `kernel.panic=5` (reboot 5 s after a panic; the number is a product choice). A crashed kernel can't be trusted to keep running, so the device reboots quickly, and pstore holds the evidence.
+- **Flight recorder:** an extra ftrace buffer (an **instance**: a separate tracefs directory with its own ring buffer and settings) or a Perfetto ring buffer of `sched` and power events, always on.
+- **Turn on debug prints in the field without a rebuild.** `pr_debug()` is a kernel print that's compiled in but off by default. **Dynamic debug** lets you switch these on per file or per module at run time: `echo 'module demo_sensor +p' > /sys/kernel/debug/dynamic_debug/control`.
 
 ## 5.10 Worked scenario: "the UI stutters every 30 seconds"
 
-1. **Quantify.** Log frame times; p99 jumps every ~30 s. Check whether the spikes line up with `/proc/pressure/memory`, `io` or `cpu` (PSI: the share of time tasks stalled on that resource; Chapter 1).
-2. **Running, runnable or blocked?** Turn on `sched_switch` and `sched_wakeup`. Suppose the UI thread is asleep during the bad frames: blocked, not starved.
-3. **Where did it block?** Off-CPU stacks show it inside `__alloc_pages_slowpath` (the slow path of the page allocator, taken when free memory is low): the UI thread is doing direct reclaim itself.
-4. **Hypothesis.** A periodic job allocates a burst every 30 s, free memory falls below the min watermark faster than the background reclaimer (kswapd) can refill it, and whichever thread allocates next must reclaim memory itself before it gets a page.
-5. **Confirm.** Compare `/proc/vmstat` deltas for `allocstall_*`, `pgscan_direct` and `pgmajfault` across a stutter, and run the `mm_vmscan_direct_reclaim_begin` one-liner from 5.5 to see who reclaims.
-6. **Fix.** Put the job in a cgroup with `memory.high` so it's throttled, not the UI. Raise `vm.watermark_scale_factor` so kswapd starts earlier. Keep the UI's working set protected with `memory.low`.
-7. **Guard.** Export "direct-reclaim time in the UI process" as a metric and alert on it per build.
+Background you need first (each is covered in depth in Chapter 1):
+
+- **Free memory and reclaim.** The kernel keeps a pool of free pages. When the pool runs low, it **reclaims** memory: it drops cached file data it can reread later, or compresses or swaps out idle app memory.
+- **Watermarks and kswapd.** The kernel tracks free memory against three thresholds called **watermarks**: *high*, *low* and *min*. **kswapd** is a kernel thread (one per memory node, a bank of RAM; a phone usually has one) that wakes when free memory falls below *low* and reclaims in the background until it is back above *high*. Starting at *low* rather than at *min* leaves a cushion: programs keep allocating from the gap between *low* and *min* while kswapd works, so they usually don't wait.
+- **Direct reclaim.** If an allocation finds free memory below *min*, the allocating thread can't simply take a page: the pages below *min* are a reserve for the kernel's own emergency allocations, and kswapd is already behind. So the thread must reclaim memory itself, right then, before it gets its page. Reclaim can mean scanning thousands of pages or waiting for storage, so it can take milliseconds; if that thread is the UI thread, a frame is late.
+- **PSI** (pressure stall information) reports, in `/proc/pressure/memory`, `io` and `cpu`, the share of recent time that tasks were stalled waiting on that resource.
+- **cgroups** (control groups) put processes in groups with resource limits. For memory, `memory.high` is a soft cap (a group above it is slowed down and made to reclaim its own memory), and `memory.low` protects a group's memory from reclaim.
+
+The steps:
+
+1. **Quantify.** Log frame times: p99 jumps every ~30 s. Check whether the spikes line up with jumps in `/proc/pressure/memory`, `io` or `cpu`. Suppose memory pressure spikes at the same moments.
+2. **Running, runnable or blocked?** Turn on `sched_switch` and `sched_wakeup`. Suppose the UI thread is asleep during the bad frames: blocked, not starved of CPU.
+3. **Where did it block?** Off-CPU stacks show it inside `__alloc_pages_slowpath()`, the page allocator's slow path, taken when the quick "grab a free page" attempt fails because free memory is low. Below it in the stack is reclaim code. So the UI thread is doing direct reclaim.
+4. **Hypothesis.** A periodic job allocates a burst every 30 s. Free memory falls below *min* faster than kswapd can refill it, and whichever thread allocates next must reclaim memory itself before it gets a page.
+5. **Confirm.** Compare `/proc/vmstat` counters before and after a stutter:
+   - `allocstall_*` counts direct-reclaim entries,
+   - `pgscan_direct` counts pages scanned by direct reclaim,
+   - `pgmajfault` counts major faults.
+   Then run the `mm_vmscan_direct_reclaim_begin` one-liner from 5.5 to see which processes reclaim.
+6. **Fix.**
+   - Put the periodic job in a cgroup with `memory.high`, so the job is throttled instead of the UI.
+   - Raise `vm.watermark_scale_factor`, which widens the gaps between the watermarks, so kswapd wakes earlier and has more room to work before *min* is hit.
+   - Protect the UI's working set with `memory.low`.
+7. **Guard.** Export "direct-reclaim time in the UI process" as a metric, and alert on it for every build.
 
 ## Self-test
 
 1. Counting, sampling, tracing: what does each answer and what does it cost?
-   <details><summary>Answer</summary>Counting totals events at near-zero cost ("what kind of slow?"). Sampling records where the CPU was every N events, low and tunable cost ("where is CPU time?"). Tracing records every event with a timestamp, cost proportional to event rate ("what happened, in what order?").</details>
-2. Why do tracers use per-CPU ring buffers?
-   <details><summary>Answer</summary>Each CPU writes only its own buffer, so writers never contend for a lock and can log from any context, including interrupts. A ring with overwrite keeps the latest window, like a flight recorder.</details>
-3. What must a shipped device preserve so you can debug a crash you never saw?
-   <details><summary>Answer</summary>The last kernel log in memory that survives reboot, the reset reason from the watchdog, a recent trace window, and build IDs plus raw addresses for off-device symbolication.</details>
-4. A thread is slow but `perf record` shows it mostly idle. What's going on and what do you use instead?
-   <details><summary>Answer</summary>It's blocked or waiting, not computing; sampling only sees on-CPU time. Use scheduler events (`sched_switch`/`sched_wakeup`), `runqlat` for CPU wait, and `offcputime` for where it slept.</details>
-5. Tracepoint vs kprobe: two differences?
-   <details><summary>Answer</summary>A tracepoint is compiled in, near-free when off, and stable across versions. A kprobe is a run-time breakpoint on almost any instruction: flexible, costs a trap per hit, and breaks when functions change or are inlined.</details>
-6. What makes eBPF safe enough to run on a production device?
-   <details><summary>Answer</summary>The verifier proves before loading that the program terminates, stays in bounds, reads nothing uninitialised and calls only allowed helpers; then it's JIT-compiled.</details>
-7. An oops says "NULL pointer dereference at virtual address 0000000000000018". What do you look for?
-   <details><summary>Answer</summary>A NULL struct pointer whose field at offset 0x18 (24 bytes) was accessed, at the function in `pc`. Use `faddr2line` for the line.</details>
-8. You see `[#3]` and Taint `W`. Where do you start?
-   <details><summary>Answer</summary>Scroll up to oops `[#1]`, and to the earlier `WARN` that set `W`; later oopses are usually consequences.</details>
-9. How do you find a 5 ms interrupts-off section?
-   <details><summary>Answer</summary>The `irqsoff` ftrace tracer records the longest one with its backtrace (`tracing_max_latency`).</details>
-10. Which memory-error detectors can ship on a device, and which are test-only?
-    <details><summary>Answer</summary>Ship: KFENCE, hardware-tag KASAN (Arm MTE). Test only: generic KASAN, KCSAN, lockdep, kmemleak.</details>
-11. lockdep reports a deadlock that never actually happened. Is it a false positive?
-    <details><summary>Answer</summary>Usually not: it saw two code paths take the same lock classes in opposite orders. Given the right timing they deadlock; fix the ordering.</details>
-12. Soft lockup vs hung task?
-    <details><summary>Answer</summary>Soft lockup: a CPU stuck running kernel code without scheduling (~20 s). Hung task: a task stuck *sleeping* uninterruptibly (120 s), with the CPU free.</details>
-13. The device rebooted in the field. Where is the kernel log?
-    <details><summary>Answer</summary>In pstore/ramoops: reserved RAM that survives a warm reboot, read from `/sys/fs/pstore/` on the next boot.</details>
-14. How do you read a flame graph?
-    <details><summary>Answer</summary>Width is the share of samples; y is stack depth (callee on top of caller); x order is alphabetical, not time. Look for wide boxes with nothing above them.</details>
+   <details><summary>Answer</summary>Counting keeps a total per event at near-zero cost and answers "what kind of slow?". Sampling records where the CPU was every N events, at a low cost set by the rate, and answers "where is CPU time going?". Tracing records every event with a timestamp, at a cost proportional to the event rate, and answers "what happened, in what order?".</details>
+2. What is the probe effect, and why does it matter for timing bugs?
+   <details><summary>Answer</summary>The overhead of instrumentation changes the system's timing. Heavy tracing can make a race or stutter disappear, so start with the cheapest tool and only add detail where needed.</details>
+3. Why do tracers use per-CPU ring buffers?
+   <details><summary>Answer</summary>Each CPU writes only its own buffer, so writers never contend for a lock and can log from any context, including interrupt handlers. A fixed-size ring that overwrites the oldest data never runs out of memory and always holds the latest window, like a flight recorder.</details>
+4. Static hook vs dynamic probe (tracepoint vs kprobe): two differences?
+   <details><summary>Answer</summary>A static hook is compiled in at a chosen point, costs nearly nothing when off, and is stable across versions. A dynamic probe replaces any instruction with a breakpoint at run time: flexible, but it costs a trap per hit and breaks when functions are renamed or inlined.</details>
+5. A thread is slow but a CPU profile shows it mostly idle. What's going on, and what do you use instead?
+   <details><summary>Answer</summary>It's blocked or runnable, not computing; sampling only sees on-CPU time. Use scheduler events (`sched_switch`/`sched_wakeup`), `runqlat` for time waiting for a CPU, and `offcputime` for where and how long it slept.</details>
+6. What makes running an eBPF program in the kernel safe?
+   <details><summary>Answer</summary>Before loading, the verifier proves on every path that the program terminates, stays in bounds, reads nothing uninitialised and calls only allowed helpers. Then it is JIT-compiled. It can only read and write its maps and the data the hook gives it.</details>
+7. Why use an in-kernel program instead of tracing every event to user space?
+   <details><summary>Answer</summary>The program aggregates where the event happens (a count, a histogram), so only a small summary crosses to user space instead of every event. That cuts overhead by orders of magnitude.</details>
+8. An oops says "NULL pointer dereference at virtual address 0000000000000018". What do you look for?
+   <details><summary>Answer</summary>A NULL struct pointer whose field at offset 0x18 (24 bytes) was accessed, in the function named on the `pc` line. Use `faddr2line` to get the source line.</details>
+9. You see `[#3]` and taint `W`. Where do you start?
+   <details><summary>Answer</summary>Scroll up to oops `[#1]`, and to the earlier `WARN` that set `W`. Later oopses are usually consequences of the first problem.</details>
+10. How do you find a 5 ms interrupts-off section, and why does it matter?
+    <details><summary>Answer</summary>The `irqsoff` ftrace tracer records the longest one with its call stack (`tracing_max_latency`). While interrupts are off, nothing else can run on that CPU, so it's a 5 ms stall for everyone there.</details>
+11. Which memory-error detectors can ship on a device, and which are test-only? Why?
+    <details><summary>Answer</summary>Ship: KFENCE (samples a few allocations) and hardware-tag KASAN (Arm MTE, checked by the CPU). Test only: generic KASAN (shadow memory and a software check on every access), KCSAN, lockdep, kmemleak, because of their memory and CPU cost.</details>
+12. lockdep reports a deadlock that never actually happened. Is it a false positive?
+    <details><summary>Answer</summary>Usually not. It saw two code paths take the same locks in opposite orders. Given the wrong timing they deadlock, so fix the ordering.</details>
+13. Soft lockup vs hung task?
+    <details><summary>Answer</summary>Soft lockup: a CPU stuck *running* kernel code without letting the scheduler run (~20 s). Hung task: a thread stuck *sleeping* uninterruptibly (120 s), while its CPU is free to do other work.</details>
+14. Why does the hard-lockup detector need a non-maskable interrupt?
+    <details><summary>Answer</summary>A CPU spinning with interrupts disabled can't receive ordinary timer interrupts, so only an interrupt that can't be masked can still run a check on it.</details>
+15. The device rebooted in the field. Where is the kernel log?
+    <details><summary>Answer</summary>In pstore/ramoops: reserved RAM that survives a warm reboot. On the next boot it appears in `/sys/fs/pstore/`.</details>
+16. How do you read a flame graph?
+    <details><summary>Answer</summary>Width is the share of samples; height is stack depth (each function sits on its caller); left-to-right order is alphabetical, not time. Look for wide boxes with nothing above them.</details>

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="540" viewBox="0 0 1000 540" font-family="Helvetica, Arial, sans-serif" font-size="14">
+<rect width="1000" height="540" fill="#fff"/>
+<defs><marker id="ar" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#333"/></marker><marker id="ar2" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#c0392b"/></marker></defs>
+<text x="500.0" y="28" text-anchor="middle" font-size="17" font-weight="bold">The clock (second-chance) algorithm: one sweep to free a frame</text>
+<circle cx="270" cy="290" r="135" fill="none" stroke="#bbb" stroke-dasharray="4 4"/>
+<rect x="202" y="68" width="136" height="54" rx="6" fill="#fff3c4" stroke="#555"/>
+<text x="270" y="89" text-anchor="middle" font-weight="bold">page A</text>
+<text x="270" y="110" text-anchor="middle">accessed: 1 → 0</text>
+<rect x="340" y="125" width="136" height="54" rx="6" fill="#fff3c4" stroke="#555"/>
+<text x="408" y="146" text-anchor="middle" font-weight="bold">page B</text>
+<text x="408" y="167" text-anchor="middle">accessed: 1 → 0</text>
+<rect x="397" y="263" width="136" height="54" rx="6" fill="#f9d9d6" stroke="#555"/>
+<text x="465" y="284" text-anchor="middle" font-weight="bold">page C</text>
+<text x="465" y="305" text-anchor="middle">accessed 0: evict</text>
+<rect x="340" y="401" width="136" height="54" rx="6" fill="#e8eef8" stroke="#555"/>
+<text x="408" y="422" text-anchor="middle" font-weight="bold">page D</text>
+<text x="408" y="443" text-anchor="middle">accessed = 1</text>
+<rect x="202" y="458" width="136" height="54" rx="6" fill="#e8eef8" stroke="#555"/>
+<text x="270" y="479" text-anchor="middle" font-weight="bold">page E</text>
+<text x="270" y="500" text-anchor="middle">accessed = 0</text>
+<rect x="64" y="401" width="136" height="54" rx="6" fill="#e8eef8" stroke="#555"/>
+<text x="132" y="422" text-anchor="middle" font-weight="bold">page F</text>
+<text x="132" y="443" text-anchor="middle">accessed = 1</text>
+<rect x="7" y="263" width="136" height="54" rx="6" fill="#e8eef8" stroke="#555"/>
+<text x="75" y="284" text-anchor="middle" font-weight="bold">page G</text>
+<text x="75" y="305" text-anchor="middle">accessed = 0</text>
+<rect x="64" y="125" width="136" height="54" rx="6" fill="#e8eef8" stroke="#555"/>
+<text x="132" y="146" text-anchor="middle" font-weight="bold">page H</text>
+<text x="132" y="167" text-anchor="middle">accessed = 1</text>
+<line x1="270" y1="290" x2="270" y2="165" stroke="#333" stroke-width="3" marker-end="url(#ar)"/>
+<text x="260" y="240" text-anchor="end" fill="#333">hand starts at A</text>
+<path d="M 308 185 A 112 112 0 0 1 382 280" fill="none" stroke="#c0392b" stroke-width="2" marker-end="url(#ar2)"/>
+<text x="270" y="320" text-anchor="middle" fill="#c0392b">sweeps clockwise</text>
+<text x="560" y="120" xml:space="preserve">A frame is needed, so the hand starts moving.</text>
+<text x="560" y="146" xml:space="preserve">1. Page A: accessed = 1. It was used since the last</text>
+<text x="560" y="172" xml:space="preserve">    sweep. Clear the bit to 0 (a second chance), move on.</text>
+<text x="560" y="198" xml:space="preserve">2. Page B: accessed = 1. Same: clear it, move on.</text>
+<text x="560" y="224" xml:space="preserve">3. Page C: accessed = 0. Unused for a whole lap:</text>
+<text x="560" y="250" xml:space="preserve">    evict C and give its frame to the new request.</text>
+<text x="560" y="276" xml:space="preserve">4. The hand stays after C, at D, for next time.</text>
+<text x="560" y="302" xml:space="preserve"></text>
+<text x="560" y="328" xml:space="preserve">If A is used again before the hand comes back,</text>
+<text x="560" y="354" xml:space="preserve">the CPU sets its bit to 1 again and A survives.</text>
+<text x="560" y="380" xml:space="preserve">If not, the next lap finds 0 and evicts A.</text>
+<text x="560" y="406" xml:space="preserve"></text>
+<text x="560" y="432" xml:space="preserve">Yellow: bit cleared this sweep.  Red: evicted.</text>
+</svg>

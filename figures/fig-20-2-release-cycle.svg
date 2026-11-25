@@ -5,7 +5,7 @@
   <text x="20" y="88" font-size="13" fill="#555">(Linus)</text>
   <text x="20" y="168" font-weight="bold">linux-next</text>
   <text x="20" y="236" font-weight="bold">Stable</text>
-  <text x="20" y="252" font-size="13" fill="#555">(GKH, Sasha)</text>
+  <text x="20" y="252" font-size="13" fill="#555">(stable team)</text>
 
   <!-- mainline: merge window weeks 0-2 -->
   <rect x="130" y="55" width="150" height="40" fill="#cfe3ff" stroke="#2b5ea8"/>

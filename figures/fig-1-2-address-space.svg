@@ -12,8 +12,8 @@
   <g text-anchor="middle">
     <text x="380" y="76" font-weight="bold">Kernel half</text>
     <text x="380" y="102">kernel code and modules</text>
-    <text x="380" y="126">vmemmap (one struct page per frame)</text>
-    <text x="380" y="150">vmalloc / ioremap area</text>
+    <text x="380" y="126">descriptors for every frame (1.7)</text>
+    <text x="380" y="150">vmalloc area (1.7)</text>
     <text x="380" y="174">direct map: all physical RAM</text>
     <text x="380" y="196" fill="#555" font-size="13">(top to bottom, roughly)</text>
   </g>

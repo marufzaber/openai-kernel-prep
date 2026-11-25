@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="360" viewBox="0 0 900 360" font-family="Helvetica, Arial, sans-serif">
+  <rect width="900" height="360" fill="#ffffff"/>
+  <text x="450" y="30" font-size="18" font-weight="bold" text-anchor="middle" fill="#222">A 32-bit ioctl command number (arm64 and x86)</text>
+
+  <!-- bit position labels -->
+  <g font-size="13" fill="#555" text-anchor="middle">
+    <text x="60" y="62">bit 31</text>
+    <text x="140" y="62">30</text>
+    <text x="160" y="62">29</text>
+    <text x="510" y="62">16</text>
+    <text x="530" y="62">15</text>
+    <text x="680" y="62">8</text>
+    <text x="700" y="62">7</text>
+    <text x="840" y="62">0</text>
+  </g>
+
+  <!-- fields: dir 2 bits (x 50-150), size 14 bits (150-520), type 8 bits (520-690), nr 8 bits (690-860) -->
+  <rect x="50"  y="70" width="100" height="70" fill="#fff4d6" stroke="#b08900" stroke-width="2"/>
+  <rect x="150" y="70" width="370" height="70" fill="#e3f2fd" stroke="#1565c0" stroke-width="2"/>
+  <rect x="520" y="70" width="170" height="70" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2"/>
+  <rect x="690" y="70" width="170" height="70" fill="#f3e5f5" stroke="#6a1b9a" stroke-width="2"/>
+
+  <g font-size="15" text-anchor="middle" fill="#222">
+    <text x="100" y="100" font-weight="bold">direction</text>
+    <text x="100" y="122">2 bits</text>
+    <text x="335" y="100" font-weight="bold">size of the argument struct</text>
+    <text x="335" y="122">14 bits (in bytes)</text>
+    <text x="605" y="100" font-weight="bold">type ("magic")</text>
+    <text x="605" y="122">8 bits</text>
+    <text x="775" y="100" font-weight="bold">command nr</text>
+    <text x="775" y="122">8 bits</text>
+  </g>
+
+  <g font-size="13" fill="#333">
+    <text x="50" y="165">direction: 0 = no data (_IO), 1 = program writes (_IOW), 2 = program reads (_IOR), 3 = both (_IOWR)</text>
+    <text x="50" y="185">type: one byte per driver family (KVM uses 0xAE), so two drivers' commands rarely collide</text>
+  </g>
+
+  <!-- examples -->
+  <text x="50" y="225" font-size="15" font-weight="bold" fill="#222">Examples</text>
+  <g font-size="14" fill="#222" font-family="Menlo, Consolas, monospace">
+    <text x="50" y="252">_IOWR('D', 1, struct demo_xfer)   dir=3  size=16  type=0x44  nr=1   = 0xC0104401</text>
+    <text x="50" y="278">_IO(0xAE, 0x80)  (KVM_RUN)         dir=0  size=0   type=0xAE  nr=0x80 = 0x0000AE80</text>
+  </g>
+  <g font-size="13" fill="#555">
+    <text x="50" y="312">0xC0104401 = (3 &lt;&lt; 30) | (16 &lt;&lt; 16) | (0x44 &lt;&lt; 8) | 1.   struct demo_xfer is 8 + 4 + 4 = 16 bytes.</text>
+    <text x="50" y="334">If the struct grew to 24 bytes, the size field would change and so would the number: 0xC0184401.</text>
+  </g>
+</svg>

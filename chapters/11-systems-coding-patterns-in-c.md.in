@@ -1,39 +1,111 @@
 # Chapter 11: Systems coding patterns in C
 
-> **Why it matters:** a kernel team's coding round rewards C fluency: clear ownership, correct locking, and tests. These five programs are the likeliest shapes, alone or inside a bigger question. The blocking queue and malloc are reported for OpenAI embedded roles ([Dataford](https://dataford.io/interview-guides/openai/embedded-engineer)).
+> **Why it matters:** a kernel team's coding round rewards C fluency: clear ownership of memory, correct locking, and tests. These five programs are the likeliest shapes, alone or inside a bigger question. The blocking queue and malloc are reported for OpenAI embedded roles ([Dataford](https://dataford.io/interview-guides/openai/embedded-engineer)).
 
 ## At a glance
 
-**The problems, and the one idea to remember for each:**
+A systems coding round usually asks you to build one small piece of infrastructure in C and then extend it. Five shapes come up again and again. Each one teaches a single idea that you'll meet everywhere in an operating system, so learn the idea, not just the code.
 
-- **SPSC ring (11.1):** each index has one writer. Write the slot, then publish `head` with a **release** store; the consumer reads it with an **acquire** load. Free-running counters make `head - tail` the fill level.
-- **LRU cache (11.2):** a hash table finds the entry; an **intrusive** doubly linked list orders entries by recency, so "touch" and "evict" are O(1) pointer surgery with no allocation.
-- **Buddy allocator (11.3):** blocks are 2^order pages; the buddy of `pfn` at order `k` is `pfn ^ (1 << k)`. Allocate by splitting; free by merging while the buddy is free *and the same order*.
-- **Bounded blocking queue (11.5):** one mutex, two condition variables, a `while` loop around every wait. `close()` broadcasts, and consumers drain before they stop.
-- **malloc and free (11.6):** a size-and-used header before each block; first fit plus split; free merges neighbours. Know internal vs. external fragmentation.
+- **A queue between two threads that needs no lock (11.1).** Two threads share a fixed-size array used as a circle, called a *ring buffer*. One thread only adds items and the other only removes them, so each of the two position counters is written by exactly one thread, and no lock is needed. What *is* needed is ordering. The compiler and the CPU are allowed to make memory writes visible to other cores in a different order than you wrote them, so the adding thread must make sure the item is visible *before* the counter that announces it. Two special memory operations, a *release store* and an *acquire load*, give exactly that guarantee.
+- **A cache that throws out the entry used least recently (11.2).** A hash table finds an entry by key. A doubly linked list keeps the entries in the order they were last used, so the oldest is always at one end. The list's link fields live inside each entry (an *intrusive* list), so moving an entry to the front is four pointer writes and never allocates memory.
+- **A page allocator that splits and merges blocks (11.3).** Memory is handed out in blocks of 1, 2, 4, 8 … pages, where a *page* is the fixed-size unit (usually 4 KB) in which an OS manages memory. A large free block is cut in half again and again until it is the right size. When a block is freed, it merges with its other half (its *buddy*) if that half is free too, so free memory heals back into large blocks. Because every block is aligned to its own size, the buddy's position is one bit flip away.
+- **A queue that puts threads to sleep when it is full or empty (11.5).** One lock (a *mutex*) protects all of the queue's fields. Two *condition variables* let threads sleep until "the queue is not empty" or "the queue is not full" becomes true. A thread that wakes up must re-check the condition in a `while` loop, because waking up does not guarantee the condition holds.
+- **malloc and free over a fixed block of memory (11.6).** A small header in front of every block records its size and whether it is in use. Allocation takes the first free block that is big enough and splits off what's left. Freeing merges neighbouring free blocks, so free space doesn't end up as crumbs too small to use (*fragmentation*).
 
-**How to run the round** (one problem grows through about four gates; passing roughly two is the bar, see Chapter 13):
+### Key terms
 
-1. Restate the problem; ask about sizes, threads and failure behaviour. Say the invariants out loud: who owns each allocation, what each lock protects, which thread writes each field.
-2. Get a simple correct version running first, handling allocation failure and bad arguments (kernel reviewers look for these first).
-3. Write the empty, full and one-element tests before you say "done", then state the complexity and what you'd change for production.
+- **Ring buffer** — a fixed-size array used as a queue whose positions wrap around from the last slot back to slot 0. It never allocates after creation, which is why devices and kernels love it.
+- **Producer / consumer** — the thread that puts items into a queue and the thread that takes them out.
+- **Lock-free** — a data structure that threads can use at the same time without any of them ever waiting for a lock. It relies on atomic memory operations and careful ordering instead.
+- **Atomic operation** — a memory read or write (or read-modify-write) that other threads see either completely or not at all, never half-done.
+- **Memory reordering** — the compiler and CPU making your loads and stores take effect, as seen by *other* cores, in a different order from the source code. It is invisible to the thread that does it, and it is the source of most lock-free bugs.
+- **Release store / acquire load** — a write and a read with ordering promises. If a reader's acquire load sees the value of a writer's release store, the reader is guaranteed to also see every write the writer made before that store.
+- **Cache line** — the block of memory (typically 64 bytes) that CPU caches copy between cores as a unit.
+- **False sharing** — two threads writing *different* variables that happen to share one cache line, so the line keeps bouncing between their cores and both slow down.
+- **LRU (least recently used)** — the rule "when the cache is full, evict the entry that has gone unused the longest".
+- **Intrusive list** — a linked list whose `prev`/`next` pointers are fields inside the objects themselves, instead of in separately allocated list nodes.
+- **`container_of`** — a C macro that takes a pointer to a field inside a struct and gives back a pointer to the whole struct, by subtracting the field's offset.
+- **Page / page frame number (pfn)** — a page is the OS's unit of memory, usually 4 KB. The pfn is a page's index in physical memory: its physical address divided by the page size.
+- **Order** — the size of a buddy-allocator block as a power of two: an order-*k* block is 2^*k* pages.
+- **Buddy** — the other half of the block that a block was split from. Two free buddies can merge back into their parent.
+- **Fragmentation** — memory that is free but can't be used. *Internal* fragmentation is waste inside a block (you asked for 5 pages and got 8). *External* fragmentation is free memory scattered in pieces too small for the request.
+- **Mutex** — a lock that only one thread can hold at a time. Other threads that try to take it sleep until it is released.
+- **Condition variable** — a place where threads sleep until another thread tells them that some shared state may have changed. It is always used together with a mutex.
+- **Spurious wakeup** — a thread returning from a condition-variable wait although nobody signalled it. POSIX allows this, so code must tolerate it.
+- **Heap / arena** — the region of memory that `malloc` carves blocks out of. In 11.6 it is one fixed 4 KB array.
+- **First fit** — an allocation rule: scan the blocks in address order and take the first free one that is big enough.
+- **Coalescing** — merging adjacent free blocks into one bigger free block.
+- **Gate** — one stage of an interview problem. The interviewer adds a requirement (thread safety, expiry, a new operation) each time you finish the previous one.
+
+**How to run the round.** One problem grows through about four gates, and passing roughly two with clean code is the reported bar (Chapter 13).
+
+1. Restate the problem and ask about sizes, threads and what to do on failure. Say the invariants out loud: who owns each allocation, what each lock protects, which thread writes each field.
+2. Get a simple, correct version running first. Handle allocation failure and bad arguments, because kernel reviewers look for those before anything else.
+3. Write the empty, full and one-element tests before you say "done". Then state the complexity and what you'd change for production.
 
 ## 11.1 Lock-free single-producer, single-consumer ring
 
 ### The concept
 
-**Prompt and gates.** A fixed-size queue between exactly two threads, with no locks. Likely gates: (1) `push` and `pop` that report full or empty; (2) correct across two threads; (3) block instead of spinning when empty or full; (4) several producers.
+**Prompt and gates.** A fixed-size queue between exactly two threads, with no locks. Likely gates: (1) `push` and `pop` that report "full" or "empty"; (2) correct when the two run on different cores at the same time; (3) block instead of spinning when the queue is empty or full; (4) several producers.
 
-A **ring buffer** is an array used as a circle. The producer owns `head` (the next slot to write) and the consumer owns `tail` (the next slot to read). Each index has one writer, so no lock is needed, only ordering: the consumer must never see the new `head` before the data in the slot.
+**What it is.** A single-producer, single-consumer (SPSC) ring is a fixed-size array shared by exactly two threads: one only adds items, the other only removes them, and both wrap around to slot 0 when they pass the end.
 
-- **`head` and `tail` run freely.** The slot is `counter & (SIZE - 1)` (a power-of-two size). `head - tail` is the fill level even after the counters wrap, so "full" (`== SIZE`) and "empty" (`== 0`) differ without wasting a slot.
-- **They sit on separate cache lines**, to avoid **false sharing** (each side's writes invalidating the other's line).
+**Why it exists.** Handing data from one thread to another normally needs a lock, and a lock has costs. Every lock and unlock is an atomic instruction that the cores must coordinate on. Worse, if the thread holding the lock is descheduled, the other thread waits for it. When there is exactly one producer and one consumer, you can drop the lock entirely, because the two threads never write the same variable. That makes the SPSC ring the cheapest way to move data between two parties. Network cards, audio drivers, the kernel's tracing buffers and virtio queues are all built on this shape.
+
+**When you'd use it.** Whenever one fixed producer feeds one fixed consumer: an audio callback feeding a mixer thread, a logging front end feeding a writer thread, a device feeding its driver, or a vCPU thread handing requests to a single I/O thread.
+
+**How it works.** The ring has two counters:
+
+- **`head`** counts every item ever pushed. Only the producer writes it. `head` is also the number of the next slot to write.
+- **`tail`** counts every item ever popped. Only the consumer writes it. `tail` is the number of the next slot to read.
+
+The counters are **free-running**: they are never reset to 0 at the end of the array, they just keep growing. To find a counter's slot, mask it: `slot = counter & (SIZE - 1)`. This equals `counter % SIZE` because `SIZE` is a power of two: for `SIZE` = 2^*k*, the remainder of a division by 2^*k* is exactly the low *k* bits of the number, and `SIZE - 1` is a mask of exactly those bits (8 − 1 = 7 = binary 111). So 14 & 7 = 6, the same as 14 % 8, but one AND instruction instead of a division.
+
+The number of items in the ring is simply `head - tail`, because `head` counts everything ever added and `tail` everything ever removed. So "empty" is `head - tail == 0` and "full" is `head - tail == SIZE`.
+
+The counters are 32-bit unsigned, so after 4,294,967,295 they wrap to 0. That's harmless. Unsigned arithmetic in C is defined modulo 2^32, so `head - tail` is also computed modulo 2^32, and since the true fill level is always between 0 and `SIZE`, the modular answer equals the true one. Example: `tail` = 4,294,967,294 (2^32 − 2) and the producer has pushed 4 more items, so `head` wrapped to 2. Then 2 − 4,294,967,294 modulo 2^32 = 4, which is correct. The slot numbering also continues smoothly across the wrap, because 2^32 is a multiple of `SIZE`.
+
+Compare a ring whose indexes reset to 0 at the end: then `head == tail` could mean empty *or* full, and the usual fix is to waste one slot. Free-running counters avoid that.
+
+Follow one example with `SIZE = 8`. The consumer has read 10 items (`tail = 10`) and the producer has written 14 (`head = 14`), so four items (10 to 13) are waiting.
+
+1. **The producer pushes item 14.** It reads its own `head` (14) and the consumer's `tail` (10). 14 − 10 = 4, which is less than 8, so there is room. It writes the item into slot 14 & 7 = 6. Then it stores `head = 15`. That store is what *publishes* the item: until the consumer sees 15, it doesn't know slot 6 holds anything.
+2. **The consumer pops.** It reads its own `tail` (10) and the producer's `head` (15). They differ, so the ring isn't empty. It reads slot 10 & 7 = 2, which holds item 10. Then it stores `tail = 11`, which tells the producer that slot 2 may be reused.
+3. **The producer fills the ring.** After it pushes items 15 to 17, `head = 18` while `tail` is still 11. 18 − 11 = 7, so one more push fits. After item 18, `head = 19`, and 19 − 11 = 8 = `SIZE`, so the next `push` returns "full" until the consumer advances `tail`.
 
 ![Figure 11.1: SPSC ring with free-running head and tail](../figures/fig-11-1-spsc-ring.svg)
 
-*Figure 11.1: the counters only grow; the slot is the counter masked by size − 1. Each counter has exactly one writer.*
+*Figure 11.1: the counters only grow, and the slot is the counter masked by size − 1. Each counter has exactly one writer.*
 
-**The ordering.** A **release store** makes every earlier write visible before the store; an **acquire load** orders every later read after the load. Paired on one variable: "if you see my flag, you see my data" (section 2.10).
+**The hidden problem: memory reordering.**
+
+- **What it is.** The compiler and the CPU may make your loads and stores take effect, as seen by other cores, in a different order from your source code. They only promise that the *current* thread can't tell the difference.
+- **Why it exists.** Speed. The compiler moves loads and stores around to schedule instructions better. The CPU parks stores in a private *store buffer* and lets them reach the shared cache later. A weakly ordered CPU such as arm64 may drain them in any order; x86 keeps stores in order but lets a later load run ahead of an earlier store.
+- **What goes wrong here.** The producer writes the slot, then `head`. If another core sees the new `head` first, the consumer reads slot 6 before item 14 has arrived and returns whatever was there before. Nothing crashes: the consumer silently gets stale data, maybe once in a million runs, and maybe only on arm64.
+
+```mermaid
+sequenceDiagram
+    participant P as Producer core
+    participant M as Memory seen by other cores
+    participant C as Consumer core
+    P->>P: buf[6] = item 14 (still in store buffer)
+    P->>M: head = 15 (reaches memory first)
+    C->>M: load head: 15, so slot 6 must be ready
+    C->>M: read buf[6]: OLD value
+    P->>M: buf[6] = item 14 (arrives too late)
+    Note over C: consumer returned stale data, no error
+```
+
+*Figure 11.2: with plain stores nothing stops `head` from becoming visible before the slot. The bug is silent and rare.*
+
+**The fix: release and acquire.**
+
+- A **release store** is a write with a promise: every memory write this thread made *before* it becomes visible to other threads no later than the store itself.
+- An **acquire load** is a read with the matching promise: no memory access this thread makes *after* it can happen before it.
+- **Used as a pair on the same variable**, they give the rule "if you see my flag, you see my data". If the consumer's acquire load of `head` returns 15, the consumer is guaranteed to see item 14 in slot 6. Section 2.10 covers this in more depth.
+- The same pair on `tail` protects the other direction: the producer must not overwrite a slot that the consumer is still reading.
+- A **relaxed** atomic access has no ordering promise. It's fine for reading your *own* counter, because no other thread writes it.
 
 ```mermaid
 sequenceDiagram
@@ -48,19 +120,28 @@ sequenceDiagram
     P->>R: load-acquire tail (slot is free to reuse)
 ```
 
-*Figure 11.2: release publishes the slot, acquire consumes it. The same pair on `tail` stops the producer overwriting a slot still being read.*
+*Figure 11.3: release publishes the slot and acquire consumes it. The same pair on `tail` stops the producer from overwriting a slot still being read.*
 
-**Complexity.** `push` and `pop` are O(1), with no locks and no allocation. Memory is fixed: `SIZE` slots.
+**What it costs.** On x86 a release store and an acquire load are ordinary move instructions, because x86 hardware already keeps stores in order and never lets a load pass an earlier load; the annotation only stops the *compiler* from reordering. On arm64 the hardware does reorder, so they compile to special store-release and load-acquire instructions (`stlr` and `ldar`). Those order only what the rule needs, so they're cheaper than a full memory barrier (an instruction that forbids *all* reordering across it, in both directions). `push` and `pop` are O(1), take no locks and never allocate. Memory is fixed at `SIZE` slots.
+
+**One more trap: false sharing.**
+
+- **What it is.** CPU caches copy memory between cores in blocks called **cache lines**, typically 64 bytes. **False sharing** is when two threads write different variables that sit in the same line.
+- **Why it hurts here.** Caches keep copies consistent with one rule: a core may write a line only while it holds the *only* copy, so a write first invalidates the line in every other core's cache. The producer writes `head` on every push and the consumer writes `tail` on every pop. If both sit in one line, each write invalidates the other core's copy, and that core's next access must fetch the line back across the chip. Every push and every pop then pays a cross-core cache miss, even though the threads never touch each other's variable.
+- **The fix.** The sample puts each counter on its own line with `_Alignas(64)`.
+- **How you'd notice.** Throughput that drops sharply when the two threads run on different cores. On Linux, `perf c2c` reports cache lines that bounce between cores.
 
 ### In Linux
 
-`smp_store_release()` and `smp_load_acquire()` (the kernel's release-store and acquire-load macros, like C11 `memory_order_release`/`acquire`). `kfifo` (the kernel's generic FIFO; with one reader and one writer it needs no lock, like this ring).
+- **`smp_store_release(p, v)` and `smp_load_acquire(p)`** are the kernel's release-store and acquire-load macros, equivalent to C11's `memory_order_release` and `memory_order_acquire`. You'd use them exactly where this ring uses C11 atomics: publish an index with the first, read the other side's index with the second.
+- **`kfifo`** is the kernel's generic first-in, first-out queue, a ring buffer with free-running indexes and a power-of-two size, just like this one. Its header notes that with exactly one reader and one writer it needs no extra locking. Before you write your own ring in driver code, check whether `kfifo` already fits.
+- **Rings shared with a device** (nice to know). When the consumer is hardware reading descriptors through DMA (the device reading RAM directly, without the CPU), the driver writes the descriptor, issues `dma_wmb()` (a barrier that orders writes to DMA-shared memory as the device sees them, [memory-barriers](https://docs.kernel.org/core-api/wrappers/memory-barriers.html)), and only then marks the descriptor as owned by the device. It then rings the device's *doorbell* (a device register the driver writes to say "there is new work") with `writel()`, which is ordered against the driver's earlier DMA memory accesses; `writel_relaxed()` only orders against other register accesses ([device I/O docs](https://docs.kernel.org/driver-api/device-io.html)).
 
-**VMM bridge.** A virtio split virtqueue holds two such rings in guest memory: the driver produces into the *available* ring and the device into the *used* ring. The driver writes the descriptor and ring entry, issues a memory barrier, then increases `avail.idx` ([virtio 1.2, §2.7.13](https://docs.oasis-open.org/virtio/virtio/v1.2/csd01/virtio-v1.2-csd01.html)); vhost does the same on the used side (`smp_wmb()` before it writes `used.idx`). In the interview, say: "it's the vring rule: fill the slot, barrier, then publish the index."
+**VMM bridge.** You've seen this ring from the other side. A virtio split virtqueue holds two such rings in guest memory: the guest driver produces into the *available* ring and the device produces into the *used* ring. The driver writes the descriptor and the ring entry, issues a memory barrier, then increases `avail.idx` ([virtio 1.2, §2.7.13](https://docs.oasis-open.org/virtio/virtio/v1.2/csd01/virtio-v1.2-csd01.html)). vhost, the in-kernel virtio backend, does the same on the used side: it calls `smp_wmb()` (a write barrier: every write before it becomes visible before any write after it) and only then writes `used.idx`. In the interview, say: "It's the vring rule: fill the slot, barrier, then publish the index."
 
 ### Code and follow-ups
 
-File: [`code/c/spsc_ring.c`](../code/c/spsc_ring.c)
+File: [`code/c/spsc_ring.c`](../code/c/spsc_ring.c). Notice the three `_Alignas(64)`, the relaxed load of each side's own counter, and the release store that publishes it.
 
 ```c
 {{code/c/spsc_ring.c}}
@@ -68,39 +149,70 @@ File: [`code/c/spsc_ring.c`](../code/c/spsc_ring.c)
 
 **Follow-ups.**
 
-- *Make it blocking.* A condition variable or futex, used only when empty or full, so the fast path stays lock-free.
-- *Several producers.* A lock on the producer side, or per-slot sequence numbers so producers claim slots with a compare-and-swap.
-- *Batching.* Write several slots, then one release store of `head` publishes them all.
-- *Why is the own-index load relaxed?* Nobody else writes it, so there's nothing to synchronize with.
+- *Make it blocking.* Use a condition variable or a futex (the Linux system call that lets a thread sleep until another thread changes a given memory word), but only when the ring is empty or full. The fast path stays lock-free.
+- *Several producers.* Either put a lock on the producer side only, or give each slot a sequence number so producers claim slots with a compare-and-swap (an atomic "write this value only if the variable still holds that value").
+- *Batching.* Write several slots, then publish them all with one release store of `head`. Fewer stores means fewer cache-line transfers.
+- *Why is the load of your own index relaxed?* Nobody else writes it, so there's nothing to synchronize with.
 
 ## 11.2 O(1) LRU cache with an intrusive list
 
 ### The concept
 
-**Prompt and gates.** `get(key)` and `put(key, value)` with a fixed capacity; when full, `put` evicts the **least recently used** entry. Likely gates: (1) both operations O(1); (2) thread safety; (3) expiry times; (4) LFU (evict the least *frequently* used).
+**Prompt and gates.** `get(key)` and `put(key, value)` with a fixed capacity. When the cache is full, `put` evicts the **least recently used** entry. Likely gates: (1) both operations O(1); (2) thread safety; (3) expiry times; (4) LFU, which evicts the least *frequently* used entry instead.
 
-Two structures share the same entries:
+**What it is.** An LRU cache holds at most *N* entries and, when a new entry needs room, throws out the one that has gone unused for the longest time.
 
-1. A **hash table** maps key → entry, so lookup is O(1) on average.
-2. A **doubly linked list** orders entries from most to least recent. `get` and `put` move the entry to the front; eviction takes the entry at the back.
+**Why it exists.** Programs tend to reuse what they used recently. So when space runs out, the entry untouched for the longest is the best guess for "won't be needed soon". Operating systems apply this idea (approximately) to file data kept in RAM, to cached directory lookups, and to which memory pages to push out when RAM is short.
 
-The list is **intrusive**: the `prev`/`next` node is a field *inside* the entry, so moving an entry is four pointer writes, and `container_of()` gets from the node back to the entry by subtracting the field's offset.
+**When eviction happens.** Only inside `put`, when the key is new and the cache already holds `capacity` entries. A `get` never evicts, but it does make its entry the most recent.
 
-![Figure 11.3: LRU hash table plus intrusive recency list](../figures/fig-11-3-lru-hash-list.svg)
+**How it works.** Two structures share the same entries:
 
-*Figure 11.3: the hash chain answers "where is key k?", the list "who is oldest?". The list is circular around a sentinel, so the oldest is `head.prev`.*
+1. A **hash table** maps key → entry, so finding an entry is O(1) on average. Collisions are chained through a `hnext` pointer in the entry.
+2. A **doubly linked list** orders the entries from most to least recently used. `get` and `put` move their entry to the front, and eviction takes the entry at the back.
 
-**Edge cases.** `lru_create(0)` is refused: the first `put` would "evict" the sentinel head. A full cache reuses the victim's memory, so it never allocates.
+The list is **intrusive**: the `prev`/`next` pointers are a field *inside* each entry (`struct list_head lru`), not a separate node. That matters for three reasons. Moving an entry is four pointer writes with no allocation, because the link storage was allocated together with the entry and stays with it. Given an entry from the hash table, you already hold its list links, so there's no second search. And one entry could sit on several lists at once by embedding several link fields.
 
-**Complexity.** `get` and `put` are O(1) average (O(n) worst case if every key hashes to one bucket). Memory is O(capacity); the bucket count is fixed at about twice the capacity.
+The list is **circular with a sentinel**: a dummy `head` node that is always present and links to both ends. Every touch inserts at `head.next`, so the most recent entry is always there. Entries that aren't touched get pushed further along as others are inserted in front of them, so the one touched longest ago ends up at the far end, which in a circular list is `head.prev`. Because the sentinel is always there, the list is never truly empty, so insert and delete never have to check for NULL neighbours.
+
+**`container_of`** gets you back from a link to its entry. The list only stores pointers to `lru` fields, but eviction needs the whole entry. `container_of(ptr, struct entry, lru)` subtracts the offset of `lru` within `struct entry` from `ptr`. In the sample, `key` and `val` are 8 bytes each and `hnext` is a pointer, so `lru` sits at offset 24. A link at address `0x1018` belongs to the entry at `0x1000`.
+
+![Figure 11.4: LRU hash table plus intrusive recency list](../figures/fig-11-3-lru-hash-list.svg)
+
+*Figure 11.4: every entry sits in one hash chain and in the recency list. The hash chain answers "where is key k?" and the list answers "who is oldest?".*
+
+Follow the sample's test with capacity 2:
+
+1. `put(1, 10)` and `put(2, 20)`: both are new and there is room, so each is allocated, hashed, and added at the front. List from newest: 2, 1.
+2. `get(1)`: the hash finds entry 1. It's unlinked from the list and re-added at the front. List: 1, 2.
+3. `put(3, 30)`: key 3 is new and the cache is full. The victim is `head.prev`, entry 2. It is unlinked from the list and from its hash chain, and *its memory is reused* for key 3, so a full cache never calls `malloc`. List: 3, 1.
+4. `get(2)` now misses and returns −1.
+
+```mermaid
+flowchart TD
+    A["put(key, value)"] --> B{"key already in<br/>the hash table?"}
+    B -->|"yes"| C["update value,<br/>move entry to front"]
+    B -->|"no"| D{"cache full?"}
+    D -->|"no"| E["malloc a new entry"]
+    D -->|"yes"| F["victim = head.prev (oldest)<br/>unlink from list and hash chain,<br/>reuse its memory"]
+    E --> G["fill key and value,<br/>add to hash chain,<br/>add at front of list"]
+    F --> G
+```
+
+*Figure 11.5: `put` has three cases. Only the "new key, not full" case allocates.*
+
+**Edge cases.** `lru_create(0)` is refused: with zero capacity the first `put` would "evict" the sentinel itself. Updating an existing key must also move it to the front.
+
+**What it costs.** `get` and `put` are O(1) on average, and O(n) in the worst case if every key lands in one hash bucket. Each entry carries three pointers of overhead (24 bytes on a 64-bit machine). The bucket count is a power of two of at least twice the capacity: with at most `cap` entries spread over `2 × cap` buckets, the average chain holds half an entry or less, so a lookup usually checks one entry. The power of two lets `bucket_of` pick a bucket with a mask instead of a division, for the same reason as the ring's mask.
 
 ### In Linux
 
-`struct list_head` (the kernel's intrusive doubly linked list node; thousands of structs embed one). `container_of()` (the macro that turns a pointer to an embedded field back into a pointer to the containing struct).
+- **`struct list_head`** is the kernel's intrusive doubly linked list node: two pointers, `next` and `prev`, that you embed in your own struct. Thousands of kernel structs embed one or more, and the sample copies its design, including the circular list with a sentinel head. `list_add()` inserts after a given node and `list_del()` unlinks one.
+- **`container_of(ptr, type, member)`** is the macro the sample reimplements: it turns a pointer to an embedded field back into a pointer to the containing struct. It is how almost every kernel callback finds its own data. For example, a driver gets a pointer to a generic embedded struct and uses `container_of` to reach its private device struct.
 
 ### Code and follow-ups
 
-File: [`code/c/lru_cache.c`](../code/c/lru_cache.c)
+File: [`code/c/lru_cache.c`](../code/c/lru_cache.c). Notice that eviction reuses the victim's memory, and that `unhash` walks the chain with a pointer-to-pointer so the first entry needs no special case.
 
 ```c
 {{code/c/lru_cache.c}}
@@ -108,20 +220,36 @@ File: [`code/c/lru_cache.c`](../code/c/lru_cache.c)
 
 **Follow-ups.**
 
-- *Thread safety:* one mutex first; then shard by hash, with a lock and LRU list per shard.
-- *Expiry:* store a deadline in each entry, check it in `get`, and evict lazily.
-- *LFU:* one list per use count plus the current minimum count. Touching an entry moves it to the next count's list; eviction takes from the minimum list. Still O(1).
+- *Thread safety:* start with one mutex around both operations. If it becomes a bottleneck, split the cache into shards by hash, each with its own lock and its own LRU list. Note that `get` modifies the list, so even reads need the lock.
+- *Expiry:* store a deadline in each entry. `get` checks it and treats an expired entry as a miss, evicting it on the spot ("lazy" expiry).
+- *LFU:* keep one list per use count plus the current minimum count. Touching an entry moves it to the next count's list, and eviction takes from the minimum-count list. Still O(1).
 
 ## 11.3 Buddy page allocator
 
 ### The concept
 
-**Prompt and gates.** Manage a region of pages. Likely gates: (1) allocate and free blocks of 2^order pages; (2) merge freed blocks; (3) report fragmentation; (4) make it thread-safe.
+**Prompt and gates.** Manage a region of pages. Likely gates: (1) allocate and free blocks of 2^order pages; (2) merge freed blocks back together; (3) report fragmentation; (4) make it thread-safe.
 
-Memory is handed out in blocks of 1, 2, 4, … 2^MAX_ORDER pages (the sample uses MAX_ORDER = 10), and every block starts at a multiple of its own size. The **order** of a block is log₂ of its size in pages. Each block has exactly one **buddy**: the other half of the block it was split from. Because blocks are aligned, the buddy's page frame number (**pfn**, the page's index in memory) is one bit flip away: `buddy = pfn ^ (1 << order)`.
+**What it is.** A buddy allocator hands out runs of physically consecutive pages whose size is a power of two (1, 2, 4, … pages), and merges freed runs back into larger ones automatically.
 
-1. **Allocate order k:** take the smallest free block of order ≥ k. While it's too big, split it, put the upper half on the free list one order down, and keep the lower half.
-2. **Free order k:** if the buddy is free *and has the same order*, take it off its free list, merge (the merged block starts at the lower of the two), and repeat one order up. Stop when the buddy is busy or split.
+**Why it exists.** An OS manages physical memory in **pages**, usually 4 KB each. Most requests want one page, but some need many *consecutive* pages: a buffer for a device that can only address one contiguous range, or a 2 MB "huge page" (see the VMM bridge at the end of this section). A plain list of free pages can't help there: 16 free pages scattered across RAM don't make one 16-page run. The buddy allocator keeps free memory organized in aligned power-of-two blocks so that consecutive free pages are always merged back into the largest block possible, and allocation and free stay fast.
+
+**The terms you need.**
+
+- A page's **page frame number (pfn)** is its index in physical memory: physical address ÷ 4096.
+- A block's **order** is log₂ of its size in pages: order 0 is 1 page, order 3 is 8 pages, order 10 is 1024 pages (4 MB). The sample allows orders 0 to `MAX_ORDER` = 10.
+- Every block of order *k* starts at a pfn that is a multiple of 2^*k*. An 8-page block can start at pfn 0, 8, 16 …, never at 4. This holds automatically, because blocks are only ever made by halving: the region starts as one aligned block, and the two halves of an aligned 2^(*k*+1)-page block start at multiples of 2^*k*.
+- A block's **buddy** is the other half of the block it was split from. Because of the alignment rule, the buddy's pfn is one bit flip away: `buddy = pfn ^ (1 << order)`. Bit *k* of the pfn says whether the block is the lower half (0) or the upper half (1) of its parent, and flipping it gives the other half. For example, the order-2 block at pfn 4 (pages 4–7) has buddy 4 ^ 4 = 0 (pages 0–3), and their parent is the order-3 block at pfn 0.
+
+The allocator keeps one **free list per order**: a list of all free blocks of that size.
+
+**How allocation works.** Request: one page (order 0). Only one 16-page block (order 4, pfn 0) is free.
+
+1. Look at the free lists from order 0 upward and take the first non-empty one. Here that's order 4: pages 0–15.
+2. The block is too big, so split it: the upper half (pages 8–15, order 3) goes on the order-3 free list, and you keep the lower half (pages 0–7).
+3. Split again: pages 4–7 go on the order-2 list. Keep 0–3.
+4. Split again: pages 2–3 go on the order-1 list. Keep 0–1.
+5. Split once more: page 1 goes on the order-0 list. Return page 0.
 
 ```mermaid
 flowchart TD
@@ -141,21 +269,45 @@ flowchart TD
     class A,B,D,F split
 ```
 
-*Figure 11.4: allocating one page from a free 16-page block leaves one free block at each smaller order. Freeing page 0 merges back up: page 1 (0 ^ 1), then pages 2–3 (0 ^ 2), and so on.*
+*Figure 11.6: allocating one page from a free 16-page block leaves exactly one free block at each smaller order.*
 
-**Why the order check matters.** A buddy can be "free" but split (page 4 heads a free order-0 block while you free an order-2 block at page 0). Merging them would overlap allocated pages.
+**How free works.** Free page 0 (order 0) again:
 
-**Complexity.** Allocation and free are O(MAX_ORDER), i.e. O(log n) in pages, with one small struct per page.
+1. Its buddy is 0 ^ 1 = page 1. Page 1 is free *and* is an order-0 block, so take it off the order-0 list and merge. The merged block starts at the lower of the two pfns, because that's where the parent block started; the code gets it with `pfn & ~(1 << order)`, which clears bit *k*. Result: order 1 at pfn 0.
+2. Its buddy is 0 ^ 2 = pfn 2, a free order-1 block. Merge into order 2 at pfn 0.
+3. Buddy 0 ^ 4 = pfn 4, a free order-2 block. Merge into order 3 at pfn 0.
+4. Buddy 0 ^ 8 = pfn 8, a free order-3 block. Merge into order 4 at pfn 0.
+5. Stop when the buddy is busy, is a different order, or you reach `MAX_ORDER`. Put the final block on its order's free list.
+
+```mermaid
+flowchart LR
+    S["free(pfn 0, order 0)"] --> Q{"buddy = pfn ^ (1 << order)<br/>free AND same order?"}
+    Q -->|"yes"| M["remove buddy from its list,<br/>pfn = lower of the two,<br/>order = order + 1"]
+    M --> Q
+    Q -->|"no, or order == MAX_ORDER"| P["add block (pfn, order)<br/>to that order's free list"]
+```
+
+*Figure 11.7: free keeps merging upward while the buddy is a free block of the same size. In the example it loops four times and ends with the original 16-page block.*
+
+**Why the "same order" check matters.** A buddy can be free but split. Suppose you free the order-2 block at pfn 0 while page 4 is a free order-0 block and pages 5–7 are allocated. Page 4 is "free", but merging would create an order-3 block covering pages 5–7, which are in use. The next allocation would hand them out twice.
+
+**What it costs and how you'd notice.**
+
+- Allocation and free each loop at most `MAX_ORDER` times, because each step changes the order by one. With n pages there are log₂ n orders (1024 pages give orders 0 to 10), so both are O(log n). Memory overhead is one small struct per page.
+- **Internal fragmentation:** a request for 5 pages gets an 8-page block, wasting 3 (37.5%).
+- **External fragmentation:** after a long uptime, free memory is often many order-0 and order-1 blocks with nothing large. A 64 KB (order-4) request can then fail even though hundreds of megabytes are free. On Linux, `cat /proc/buddyinfo` shows the free-block count for each order (columns are order 0, 1, 2 …), which makes this visible at a glance.
 
 ### In Linux
 
-`alloc_pages()` and `free_pages()` (the buddy allocator's entry points; both take the order, and the caller must free with the same order). `/proc/buddyinfo` (free-block counts per order: the quickest look at fragmentation). Nice to know: on a default x86-64 build the largest block is order 10, 4 MB with 4 KB pages; since 6.8 the kernel calls that limit `MAX_PAGE_ORDER` ([LWN](https://lwn.net/Articles/956321/)).
+- **`alloc_pages(gfp, order)`** is the buddy allocator's main entry point: it returns 2^order physically consecutive pages, or NULL. The `gfp` flags say what the allocator may do to find memory (for example, whether it may sleep). **`free_pages(addr, order)`** returns them, and you must pass the same order you allocated with, because the allocator doesn't record it for you.
+- **`/proc/buddyinfo`** prints, for each memory zone (a range of physical memory the kernel manages separately), how many free blocks exist at each order. It's the quickest look at external fragmentation.
+- **Nice to know:** on a default x86-64 build the largest block is order 10, 4 MB with 4 KB pages. Since 6.8 the kernel calls that limit `MAX_PAGE_ORDER` ([LWN](https://lwn.net/Articles/956321/)).
 
-**VMM bridge.** With guest RAM on transparent huge pages, each 2 MB page is an order-9 block (2^9 × 4 KB). On a fragmented, long-running host no order-9 block may be free, so the fault falls back to 4 KB pages (counted in `thp_fault_fallback`, [docs](https://docs.kernel.org/admin-guide/mm/transhuge.html)) and the guest pays in TLB misses: external fragmentation, seen from the VMM side.
+**VMM bridge.** You've probably backed guest RAM with **transparent huge pages (THP)**: the kernel automatically maps a memory region with 2 MB pages instead of 4 KB pages when it can. The TLB is the CPU's small cache of address translations. One TLB entry for a 2 MB page covers what would take 512 entries with 4 KB pages (2 MB ÷ 4 KB = 512), so the same TLB covers 512 times more memory and the guest takes far fewer TLB misses. Each 2 MB page is an order-9 block, because 512 = 2^9. On a fragmented, long-running host no order-9 block may be free, so the page fault (the kernel supplying memory the first time the guest touches it) falls back to 4 KB pages, counted in `thp_fault_fallback` in `/proc/vmstat` ([THP docs](https://docs.kernel.org/admin-guide/mm/transhuge.html)). The guest gets slower with no error anywhere: that's external fragmentation, seen from the VMM side.
 
 ### Code and follow-ups
 
-File: [`code/c/buddy_alloc.c`](../code/c/buddy_alloc.c)
+File: [`code/c/buddy_alloc.c`](../code/c/buddy_alloc.c). Notice the split loop in `buddy_alloc`, the merge loop and its two-part stop condition in `buddy_free`, and the shuffle test that frees 1024 pages in random order and still ends with one block.
 
 ```c
 {{code/c/buddy_alloc.c}}
@@ -163,27 +315,43 @@ File: [`code/c/buddy_alloc.c`](../code/c/buddy_alloc.c)
 
 **Follow-ups.**
 
-- *Fragmentation report:* free blocks per order, as `/proc/buddyinfo` shows. Many order-0 and no order-4 blocks means a 64 KB allocation can fail with plenty of free memory.
-- *Thread safety:* one spinlock around the free lists (the kernel's per-zone lock), plus a short per-CPU list of free order-0 pages so most single-page allocations skip it, as the kernel does.
+- *Fragmentation report:* print the number of free blocks per order, as `/proc/buddyinfo` does. Many order-0 blocks and no order-4 blocks means a 64 KB allocation can fail while plenty of memory is free.
+- *Thread safety:* one spinlock around the free lists, which is what the kernel does per memory zone. A spinlock is a lock that waits by looping instead of sleeping; that wastes CPU while waiting, so it only pays off when the lock is held for less time than sleeping and waking would cost (microseconds). Then add a small per-CPU list of free single pages. Each CPU touches only its own list, so no other CPU competes for it and no shared lock is needed, which makes most one-page allocations lock-free. The kernel does that too.
 
 ## 11.5 Bounded blocking queue
 
 ### The concept
 
-**Prompt and gates.** A fixed-capacity queue for many producer and consumer threads. Likely gates: (1) `push` blocks while full and `pop` blocks while empty; (2) `close()` for a clean shutdown; (3) a timed `pop`; (4) a producer that isn't allowed to block (an interrupt).
+**Prompt and gates.** A fixed-capacity queue shared by many producer and consumer threads. Likely gates: (1) `push` blocks while the queue is full and `pop` blocks while it's empty; (2) `close()` for a clean shutdown; (3) a `pop` with a timeout; (4) a producer that isn't allowed to block, such as an interrupt handler (code the CPU runs the instant a device signals it, interrupting whatever was running; it must finish quickly and must never sleep).
 
-This is a **monitor**: one mutex protects every field, and threads sleep on **condition variables** until the state they need appears. A condition variable has no memory (`signal` wakes only a thread already waiting), so the waiter re-checks the state under the lock.
+**What it is.** A bounded blocking queue is a first-in, first-out queue with a maximum size, where `push` puts the calling thread to sleep while the queue is full and `pop` puts it to sleep while the queue is empty.
 
-- **`while`, not `if`, around the wait.** A wakeup can be spurious, and another thread can take the item between the signal and this thread getting the lock back.
-- **Two condition variables** (`not_empty` for consumers, `not_full` for producers), so a push never wakes another producer.
-- **`signal` for one item, `broadcast` for close.** One item satisfies one consumer; a close must reach everyone.
-- **Close lets consumers drain.** `pop` returns "closed" only when the queue is closed *and* empty; `push` after close fails.
+**Why it exists.** It gives you **back-pressure**: a producer that runs faster than its consumers is slowed down instead of filling memory without limit. And waiting threads *sleep*, so they use no CPU, unlike a thread spinning on "is there anything yet?". Thread pools, I/O worker threads and logging pipelines are all built on it.
+
+**The tools.**
+
+- A **mutex** is a lock that only one thread can hold. A thread that tries to take a held mutex sleeps until it's released. Here one mutex protects every field of the queue.
+- A **condition variable** is a place where threads sleep until some condition about shared data may have become true. It has three operations:
+  - `wait(cv, mutex)`: *in one atomic step*, release the mutex and go to sleep. Before returning, take the mutex again.
+  - `signal(cv)`: wake one thread sleeping on `cv`, if there is one.
+  - `broadcast(cv)`: wake every thread sleeping on `cv`.
+- A condition variable **has no memory**. A `signal` when nobody is waiting does nothing at all, so the waiting thread must look at the real state (here, `len`) under the mutex, not rely on having been signalled.
+- A mutex plus condition variables guarding a piece of state is called a **monitor**.
+
+**Why `wait` releases the mutex atomically.** Suppose the consumer checked `len == 0`, then unlocked, then went to sleep as separate steps. A producer could push and signal in the gap between unlock and sleep. The signal would find no sleeper and be lost, and the consumer would sleep forever with an item in the queue. That bug is called a **lost wakeup**, and `wait` closes the gap by making "unlock and sleep" one step.
+
+**How it works, following one example.** Capacity 2, the queue already holds A and B, and producer P1 wants to push C.
+
+1. P1 locks the mutex and sees `len == cap`. It calls `wait(not_full, mutex)`, which releases the mutex and puts P1 to sleep.
+2. Consumer C1 locks the mutex, takes A (the oldest), and sets `len = 1`. It calls `signal(not_full)`, which marks P1 runnable, then unlocks.
+3. P1 wakes up inside `wait`, which takes the mutex again before returning.
+4. P1 re-checks the condition in its `while` loop: `len` is 1, less than 2, so it adds C, sets `len = 2`, calls `signal(not_empty)` in case a consumer is sleeping, and unlocks.
 
 ```mermaid
 sequenceDiagram
-    participant P as Producer
+    participant P as Producer P1
     participant Q as Queue (mutex + 2 condvars)
-    participant C as Consumer
+    participant C as Consumer C1
     Note over Q: full: len == cap
     P->>Q: lock, len == cap, so wait(not_full)
     Note over P: sleeps, mutex released
@@ -195,19 +363,28 @@ sequenceDiagram
     Note over P,C: close(): set closed, broadcast both condvars
 ```
 
-*Figure 11.5: a waiter releases the mutex while asleep and holds it again on waking, so the re-check is under the lock.*
+*Figure 11.8: a waiter releases the mutex while it sleeps and holds it again when it wakes, so the re-check happens under the lock.*
 
-**Complexity.** `push` and `pop` are O(1) plus waiting. Memory is `cap` pointers. Capacity 0 is refused, because every push would block forever.
+**The rules, and why each exists.**
+
+- **`while`, not `if`, around every wait.** Two reasons. First, between C1's signal and P1 getting the mutex back, another producer P2 can take the mutex and fill the free slot; with `if`, P1 would then push into a full queue. Second, POSIX allows **spurious wakeups**: `pthread_cond_wait` may return with nobody having signalled, and the standard tells you to re-check the condition in a loop ([pthread_cond_wait(3p)](https://man7.org/linux/man-pages/man3/pthread_cond_wait.3p.html)).
+- **Two condition variables**, `not_empty` for consumers and `not_full` for producers. With one shared variable, a `signal` after a push might wake another producer, which finds the queue still full and goes back to sleep, while the consumer that could have used the item keeps sleeping.
+- **`signal` for one item, `broadcast` for close.** One new item can satisfy only one consumer, so waking one is enough. A close must reach every waiter on both variables.
+- **Close lets consumers drain.** `close()` sets `closed` and broadcasts. `pop` returns "closed" only when the queue is closed *and* empty, so items already queued are not lost. `push` after close fails.
+
+**What it costs and how you'd notice.** `push` and `pop` are O(1) apart from waiting, and memory is `cap` pointers. Capacity 0 is refused, because `len == cap` would always be true and every push would block forever. The real cost is the handoff. A sleeping thread can only be woken by the kernel: the waker makes a system call, the kernel marks the sleeper runnable, and the scheduler later switches a CPU to it. That's a few microseconds, compared with nanoseconds for an uncontended lock. With many threads, the single mutex becomes the bottleneck. On Linux, pthread mutexes and condition variables sleep through the `futex` system call, so a heavily contended queue shows up as many `futex` calls in `strace -c` or `perf trace`.
 
 ### In Linux
 
-`wait_event_interruptible()` (sleep until a condition is true, re-checking it after every wakeup, like the `while` loop) and `wake_up()` (wake the sleepers on a wait queue): the kernel's `pthread_cond_wait` and `signal`.
+- **A wait queue** is the kernel's list of sleeping tasks waiting for something, the in-kernel equivalent of a condition variable. A driver declares one with `wait_queue_head_t`.
+- **`wait_event_interruptible(wq, condition)`** puts the current task to sleep on `wq` until `condition` is true. It re-checks the condition after every wakeup, exactly like the `while` loop. It returns 0 when the condition is true, or `-ERESTARTSYS` if a signal interrupted the sleep, in which case the caller usually returns that error so the system call can be restarted.
+- **`wake_up(&wq)`** wakes tasks sleeping on the wait queue. Together, these two are the kernel's version of `pthread_cond_wait` and `pthread_cond_signal`. The difference: the kernel version takes the condition as an expression, not a mutex, so you need your own lock or ordering to make the condition safe to read.
 
-**VMM bridge.** vCPU threads handing I/O requests to I/O threads is this queue; vhost does the same inside the kernel: the guest's kick signals an eventfd, whose wakeup queues work for the vhost worker thread and wakes it.
+**VMM bridge.** vCPU threads handing I/O requests to I/O threads is this queue. vhost does the same inside the kernel. The guest's "kick" (its notification that new buffers are ready) signals an **eventfd**, a file descriptor that holds a counter and wakes anyone waiting on it when the counter is incremented. That wakeup queues work for the vhost worker thread and wakes it.
 
 ### Code and follow-ups
 
-File: [`code/c/blocking_queue.c`](../code/c/blocking_queue.c)
+File: [`code/c/blocking_queue.c`](../code/c/blocking_queue.c). Notice `while (...) pthread_cond_wait`, the `closed` checks in both loops, and that `pop` refuses only when the queue is both closed and empty.
 
 ```c
 {{code/c/blocking_queue.c}}
@@ -215,42 +392,52 @@ File: [`code/c/blocking_queue.c`](../code/c/blocking_queue.c)
 
 **Follow-ups.**
 
-- *Timed pop:* `pthread_cond_timedwait()` against `CLOCK_MONOTONIC` (set with `pthread_condattr_setclock`), because wall-clock time can jump.
-- *Interrupt-context producer:* it can't sleep, so it drops the item or overwrites the oldest, and counts what it lost.
-- *Lost wakeup:* a signal sent *before* the consumer waits is not lost, because the consumer checks `len` under the lock before it waits. Without the lock, it could sleep forever.
+- *Timed pop:* use `pthread_cond_timedwait()` with a deadline on `CLOCK_MONOTONIC` (set it with `pthread_condattr_setclock`). Monotonic time only moves forward, while wall-clock time can jump when the clock is corrected.
+- *Interrupt-context producer:* code running in an interrupt handler must not sleep, so it can't wait for space. It either drops the item or overwrites the oldest, and counts what it lost.
+- *Lost wakeup:* a signal sent *before* the consumer waits is not lost here, because the consumer checks `len` under the mutex before it waits. Without the mutex, the check and the sleep could be split by the producer's signal, and the consumer could sleep forever.
 
 ## 11.6 malloc and free
 
 ### The concept
 
-**Prompt and gates.** "Implement malloc and free, and explain how you handle fragmentation." Likely gates: (1) allocate from a fixed arena; (2) free and reuse; (3) merge free neighbours; (4) make free O(1) or thread-safe.
+**Prompt and gates.** "Implement malloc and free, and explain how you handle fragmentation." Likely gates: (1) allocate from a fixed arena; (2) free and reuse; (3) merge free neighbours; (4) make `free` O(1), or make it thread-safe.
 
-A small **header** before every block holds the payload size and a used bit. Blocks lie back to back (the next header is at `header + sizeof(header) + size`), so the arena is an implicit linked list.
+**What it is.** A heap allocator manages one large region of memory (the **arena**) and hands out variable-sized pieces of it on request, taking them back when they're freed.
 
-1. **Allocate:** round the size up to 16 bytes (alignment), walk the blocks, and take the first free one that's big enough (**first fit**). If the leftover can hold a header plus 16 bytes, **split** it off as a new free block.
-2. **Free:** mark the block free, then **coalesce**: merge every run of adjacent free blocks into one.
+**Why it exists.** Getting memory from the OS is coarse and slow: the OS hands out whole pages through system calls. Programs want many small blocks of arbitrary size, quickly. The allocator gets big regions from the OS once and carves them up in user space.
 
-![Figure 11.6: first-fit heap with splitting and coalescing](../figures/fig-11-6-heap-coalesce.svg)
+**How a block is laid out.** A small **header** in front of every block records the payload size and a "used" bit. In the sample the header is 16 bytes. Blocks lie back to back, so the next header is at `header + sizeof(header) + size`. That makes the arena an *implicit* list: you can walk every block from the start without any pointers. Every size is rounded up to a multiple of 16 bytes, because 64-bit `malloc` must return memory aligned for any type, and 16 bytes is what glibc guarantees there. The header itself is 16 bytes (a 4-byte size, a 4-byte used flag and 8 bytes of padding) for the same reason: if every header and every payload is a multiple of 16, every payload starts on a 16-byte boundary. The round-up is `(n + 15) & ~15`: adding 15 pushes any size that isn't a multiple of 16 past the next multiple, and clearing the low 4 bits drops it back onto that multiple. For 100: 100 + 15 = 115, and clearing the low 4 bits gives 112.
 
-*Figure 11.6: freeing `b` leaves a hole that first fit reuses; freeing `c` next to free space merges the blocks, headers included.*
+**How it works, following the sample's test** (a 4096-byte arena):
+
+1. **Allocate 100, 200, 300.** 100 rounds up to 112, 200 to 208, 300 to 304. Each time, **first fit** walks the blocks from the start and takes the first free block that's big enough; at first that's the single free block covering the arena. If what's left over can hold a header plus 16 bytes, it is **split** off as a new free block. A smaller leftover isn't split, because a block with no room for even the smallest payload could never be handed out; it's left inside the allocated block as waste. Result: `a` (112), `b` (208), `c` (304), then one free block with the rest.
+2. **Free `b`.** Its header's used bit is cleared. Its neighbours `a` and `c` are both in use, so nothing merges. There is now a 208-byte hole between `a` and `c`.
+3. **Allocate 150.** It rounds to 160. First fit reaches the hole first: 208 ≥ 160, so it's used. The leftover, 208 − 160 − 16 = 32 bytes, is big enough to split, so it becomes a 32-byte free block. The new pointer `d` equals the old `b`.
+4. **Free `c`.** Now the 32-byte crumb before it and the big free block after it are both free, so three free blocks sit side by side. **Coalescing** merges them into one free block, and the two headers it swallows become free space too.
+
+![Figure 11.9: first-fit heap with splitting and coalescing](../figures/fig-11-6-heap-coalesce.svg)
+
+*Figure 11.9: the same idea in its simplest order (free `b`, then `c`, without the 150-byte allocation between). Freeing `b` leaves a hole; freeing `c` next to free space merges the blocks, headers included.*
 
 **The two kinds of fragmentation.**
 
-- **Internal:** wasted space *inside* blocks: rounding and headers.
-- **External:** enough free memory in total, but in pieces too small to use. Splitting and merging fight this one.
+- **Internal:** waste *inside* blocks. Asking for 100 bytes uses 112 plus a 16-byte header, so 28 bytes are overhead.
+- **External:** enough free memory in total, but in pieces too small for the request. Ten free 32-byte crumbs can't satisfy one 200-byte request. Splitting and coalescing fight this kind.
 
-**Complexity.** `heap_alloc` and `heap_free` are both O(number of blocks): allocation searches, and `free` rescans to merge. Say how to improve it:
+**What it costs.** `heap_alloc` and `heap_free` are both O(number of blocks). Allocation walks from the start until it finds a fit. `free` rescans the whole arena to merge, because a header only tells you where the *next* block starts, so from a freed block you can't step back to the one before it. Say how to improve it:
 
-- A **footer** copying the size at the end of each block (a "boundary tag") lets `free` find the *previous* block and merge in O(1).
-- **Segregated free lists** (one per size class) make allocation close to O(1). Best fit wastes less than first fit but searches more.
+- A **footer** that repeats the size at the end of each block (a "boundary tag") lets `free` find the *previous* block's start and merge with it in O(1), without a rescan.
+- **Segregated free lists**, one list per size class (for example 16, 32, 64 … bytes), make allocation close to O(1): jump straight to the right list. **Best fit** (take the smallest block that fits) wastes less space than first fit but searches more.
 
 ### In Linux
 
-`kmalloc()` (the kernel's general allocator, built on slab caches of fixed-size objects). `kmem_cache_create()` (a slab cache for one object type; same-size objects mean no external fragmentation within it).
+- **`kmalloc(size, flags)`** is the kernel's general-purpose `malloc`. Instead of headers and free lists, it rounds the request up to one of a set of fixed sizes and takes an object from a **slab cache** for that size. A slab cache is a pool of same-sized objects carved out of whole pages. Because every object in a cache has the same size, any freed slot fits the next request exactly, so there is no external fragmentation within a cache. The price is internal fragmentation: a 65-byte request takes a 96-byte object if 96 is the next size up. `kfree()` returns the object.
+- **The flags say whether the allocator may sleep.** `GFP_KERNEL` lets it sleep while it frees up memory (for example, by writing dirty file data to disk), which is fine in normal kernel code. `GFP_ATOMIC` never sleeps, so it can only use memory that is free right now and fails more often. It's required where sleeping is forbidden: in an interrupt handler (which interrupted some other task and has no task of its own to put to sleep), or while holding a spinlock (because another CPU may be spinning, waiting for you to release it). Interviewers like this question: "which flag in an interrupt handler?" Answer: `GFP_ATOMIC`, and handle failure.
+- **`kmem_cache_create()`** makes a dedicated slab cache for one struct type, when you allocate and free many objects of the same type. You'd see the caches and their sizes in `/proc/slabinfo` or with `slabtop`.
 
 ### Code and follow-ups
 
-File: [`code/c/heap_alloc.c`](../code/c/heap_alloc.c)
+File: [`code/c/heap_alloc.c`](../code/c/heap_alloc.c). Notice the round-up mask, the split condition, and that `heap_free` merges every run of adjacent free blocks in one pass.
 
 ```c
 {{code/c/heap_alloc.c}}
@@ -258,27 +445,37 @@ File: [`code/c/heap_alloc.c`](../code/c/heap_alloc.c)
 
 **Follow-ups.**
 
-- *Thread safety:* a lock, then per-thread caches of small blocks (what glibc's tcache and jemalloc do).
-- *Catching bugs:* `assert(h->used)` catches a simple double free. **Red zones** (guard bytes around each block, checked on free) catch overflows; AddressSanitizer and the kernel's KASAN build on this idea.
-- *Getting memory from the OS:* grow the arena with `mmap` or `brk`; give very large requests their own `mmap`.
+- *Thread safety:* first one lock around the whole heap. Then per-thread caches of small free blocks so the common case takes no lock, which is what glibc's tcache and jemalloc do.
+- *Catching bugs:* `assert(h->used)` catches a simple double free. **Red zones** (guard bytes around each block, checked on free) catch writes past the end. AddressSanitizer in user space and KASAN (its kernel equivalent) build on this idea: the compiler adds a check before every memory access, and the check reports any access to such "poisoned" bytes at the moment it happens.
+- *Getting memory from the OS:* grow the arena with `mmap` or `brk`, and give very large requests their own `mmap`, so freeing them returns the memory to the OS at once.
 
 ## Self-test
 
 1. Why can the SPSC ring tell full from empty without wasting a slot?
    <details><summary>Answer</summary>The counters run freely and are only masked when indexing, so <code>head - tail</code> is the exact fill level (0 = empty, SIZE = full), even across unsigned wrap.</details>
-2. What goes wrong on arm64 if the producer stores `head` with a relaxed store?
+2. Why does an SPSC ring need no lock, but still need ordering?
+   <details><summary>Answer</summary>Each counter has exactly one writer, so no two threads ever write the same variable. But the CPU and compiler may make the counter update visible before the slot data, so the consumer could read a stale slot. Release on the publishing store and acquire on the reading load prevent that.</details>
+3. What goes wrong on arm64 if the producer stores `head` with a relaxed store?
    <details><summary>Answer</summary>The new <code>head</code> can become visible before the slot data, so the consumer reads a stale slot. Release on the store and acquire on the load fix it.</details>
-3. In the LRU cache, why is the list intrusive, and how do you get from a list node to its entry?
+4. What is false sharing, and how does the ring avoid it?
+   <details><summary>Answer</summary>Two threads writing different variables in the same cache line, so the line bounces between cores on every write. The ring puts <code>head</code> and <code>tail</code> on separate 64-byte lines with <code>_Alignas(64)</code>.</details>
+5. In the LRU cache, why is the list intrusive, and how do you get from a list node to its entry?
    <details><summary>Answer</summary>So moving or evicting is pointer surgery with no allocation or second lookup. <code>container_of(node, struct entry, lru)</code> subtracts the field's offset.</details>
-4. What is the buddy of the order-2 block at pfn 12?
+6. What is the buddy of the order-2 block at pfn 12?
    <details><summary>Answer</summary>12 ^ 4 = 8. Together they form the order-3 block at pfn 8.</details>
-5. Why must `buddy_free` check the buddy's order, not just whether it's free?
+7. Why must `buddy_free` check the buddy's order, not just whether it's free?
    <details><summary>Answer</summary>A free buddy may have been split into smaller blocks, some of them allocated. Merging would hand out memory that's in use.</details>
-6. Why `while` and not `if` around `pthread_cond_wait`?
-   <details><summary>Answer</summary>Spurious wakeups, and another thread can take the item before this one gets the mutex back.</details>
-7. Why does `close()` broadcast while `push` only signals?
-   <details><summary>Answer</summary>One item can satisfy only one consumer, but every waiter, on both condition variables, must learn about the close.</details>
-8. Internal vs. external fragmentation: which do split and coalesce fight?
-   <details><summary>Answer</summary>External: free space scattered in unusable pieces. Internal fragmentation is waste inside blocks from rounding and headers.</details>
-9. How would you make `free` merge with the previous block in O(1)?
-   <details><summary>Answer</summary>A footer (boundary tag) with the block size at its end. The previous block's footer sits right before this header, so you can find its start and check whether it's free.</details>
+8. A machine has 2 GB free, but a 64 KB physically contiguous allocation fails. Why, and how would you check?
+   <details><summary>Answer</summary>External fragmentation: the free memory is scattered in small blocks and no order-4 (16-page) block is free. <code>/proc/buddyinfo</code> shows the free-block count per order.</details>
+9. Why `while` and not `if` around `pthread_cond_wait`?
+   <details><summary>Answer</summary>Spurious wakeups are allowed, and another thread can take the item (or the free slot) before this one gets the mutex back.</details>
+10. What is a lost wakeup, and what prevents it in the blocking queue?
+    <details><summary>Answer</summary>A signal sent between a thread checking the condition and going to sleep: nobody is waiting yet, so the signal does nothing and the thread sleeps forever. Checking under the mutex, and <code>wait</code> releasing the mutex and sleeping in one atomic step, close the gap.</details>
+11. Why does `close()` broadcast while `push` only signals?
+    <details><summary>Answer</summary>One item can satisfy only one consumer, but every waiter, on both condition variables, must learn about the close.</details>
+12. Internal vs. external fragmentation: which do split and coalesce fight?
+    <details><summary>Answer</summary>External: free space scattered in unusable pieces. Internal fragmentation is waste inside blocks from rounding and headers.</details>
+13. How would you make `free` merge with the previous block in O(1)?
+    <details><summary>Answer</summary>A footer (boundary tag) with the block size at its end. The previous block's footer sits right before this header, so you can find its start and check whether it's free.</details>
+14. Which allocation flag do you pass to `kmalloc` in an interrupt handler, and why?
+    <details><summary>Answer</summary><code>GFP_ATOMIC</code>, because an interrupt handler must not sleep and <code>GFP_KERNEL</code> may sleep to free memory. Expect it to fail more often, and handle NULL.</details>

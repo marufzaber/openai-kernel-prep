@@ -20,7 +20,7 @@
     <line x1="200" y1="108" x2="298" y2="158"/>
     <line x1="200" y1="228" x2="298" y2="180"/>
   </g>
-  <text x="30" y="300">Both VMAs still say "writable", so a write</text>
+  <text x="30" y="300">Both regions still say "writable", so a write</text>
   <text x="30" y="320">fault here means "copy-on-write", not SIGSEGV.</text>
   <text x="30" y="350" fill="#444">fork() copied only page tables, not data.</text>
   <!-- panel 2 -->
@@ -40,7 +40,7 @@
     <line x1="680" y1="108" x2="778" y2="108"/>
     <line x1="680" y1="228" x2="778" y2="228"/>
   </g>
-  <text x="510" y="300">do_wp_page() allocated Y, copied X into it,</text>
+  <text x="510" y="300">The kernel allocated Y, copied X into it,</text>
   <text x="510" y="320">pointed the child's PTE at Y, flushed the TLB.</text>
   <text x="510" y="350" fill="#444">The parent's next write finds it is X's only user,</text>
   <text x="510" y="370" fill="#444">so it just flips its PTE to writable: no copy.</text>

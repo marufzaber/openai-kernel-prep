@@ -42,7 +42,7 @@
     <text x="450" y="387">frame 5 · A stack</text>
   </g>
   <rect x="365" y="440" width="170" height="44" rx="5" fill="#fdf1e3" stroke="#c07a26"/>
-  <text x="450" y="467" text-anchor="middle">swap (zram) or file</text>
+  <text x="450" y="467" text-anchor="middle">swap (compressed RAM) or file</text>
   <!-- Process B pages -->
   <g fill="#f4ecfa" stroke="#7a4bb0">
     <rect x="690" y="144" width="170" height="44" rx="5"/>

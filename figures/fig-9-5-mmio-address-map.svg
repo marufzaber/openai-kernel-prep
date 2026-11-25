@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="520" viewBox="0 0 980 520" font-family="Helvetica, Arial, sans-serif">
+  <rect width="980" height="520" fill="#ffffff"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+    </marker>
+  </defs>
+  <text x="20" y="30" font-size="17" font-weight="bold" fill="#222">One physical address space: RAM and device registers side by side (example SoC)</text>
+
+  <!-- address bar -->
+  <g font-size="13" fill="#222">
+    <rect x="300" y="60" width="240" height="40" fill="#eeeeee" stroke="#888"/>
+    <text x="420" y="85" text-anchor="middle">Boot ROM</text>
+    <text x="290" y="66" text-anchor="end" font-family="monospace">0x0000_0000</text>
+
+    <rect x="300" y="100" width="240" height="30" fill="#ffffff" stroke="#bbb" stroke-dasharray="4 3"/>
+    <text x="420" y="120" text-anchor="middle" fill="#888">unused</text>
+
+    <rect x="300" y="130" width="240" height="36" fill="#fdf1e3" stroke="#c07a2c" stroke-width="1.5"/>
+    <text x="420" y="153" text-anchor="middle">Serial port registers (4 KB)</text>
+    <text x="290" y="136" text-anchor="end" font-family="monospace">0x0900_0000</text>
+
+    <rect x="300" y="166" width="240" height="30" fill="#ffffff" stroke="#bbb" stroke-dasharray="4 3"/>
+    <text x="420" y="186" text-anchor="middle" fill="#888">unused</text>
+
+    <rect x="300" y="196" width="240" height="36" fill="#fdf1e3" stroke="#c07a2c" stroke-width="2.5"/>
+    <text x="420" y="219" text-anchor="middle">Sensor registers (4 KB)</text>
+    <text x="290" y="202" text-anchor="end" font-family="monospace">0x4A00_0000</text>
+
+    <rect x="300" y="232" width="240" height="30" fill="#ffffff" stroke="#bbb" stroke-dasharray="4 3"/>
+    <text x="420" y="252" text-anchor="middle" fill="#888">other devices ...</text>
+
+    <rect x="300" y="262" width="240" height="200" fill="#e6f0e1" stroke="#5a8f4a" stroke-width="1.5"/>
+    <text x="420" y="355" text-anchor="middle" font-weight="bold">RAM</text>
+    <text x="420" y="375" text-anchor="middle">(e.g. 8 GB)</text>
+    <text x="290" y="268" text-anchor="end" font-family="monospace">0x8000_0000</text>
+  </g>
+
+  <!-- zoom on sensor registers -->
+  <g font-size="13" fill="#222">
+    <rect x="640" y="160" width="300" height="120" rx="6" fill="#fffaf3" stroke="#c07a2c"/>
+    <text x="655" y="183" font-weight="bold">Inside the sensor's 4 KB window</text>
+    <text x="655" y="206" font-family="monospace">+0x00  STATUS</text>
+    <text x="790" y="206">bit 0 = sample ready</text>
+    <text x="655" y="228" font-family="monospace">+0x04  DATA</text>
+    <text x="790" y="228">latest sample</text>
+    <text x="655" y="250" font-family="monospace">...</text>
+    <text x="655" y="270" fill="#555">offsets defined by the chip's datasheet</text>
+  </g>
+  <line x1="542" y1="214" x2="636" y2="214" stroke="#c07a2c" stroke-width="1.5" marker-end="url(#a)"/>
+
+  <!-- explanation -->
+  <g font-size="13" fill="#222">
+    <text x="20" y="490">A load from 0x4A00_0004 never reaches RAM: the chip's interconnect routes it to the sensor, which answers with its DATA register.</text>
+    <text x="20" y="510" fill="#555">Addresses are an example; each SoC has its own map, and the device tree (section 9.1) tells the kernel where everything is.</text>
+  </g>
+  <g font-size="13" fill="#555">
+    <text x="20" y="320">Same CPU load/store</text>
+    <text x="20" y="338">instructions for both.</text>
+    <text x="20" y="364">The page table marks the</text>
+    <text x="20" y="382">orange ranges as device</text>
+    <text x="20" y="400">memory: never cached,</text>
+    <text x="20" y="418">never merged.</text>
+  </g>
+</svg>

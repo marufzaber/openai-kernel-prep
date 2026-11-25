@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="520" viewBox="0 0 980 520" font-family="Helvetica, Arial, sans-serif">
+  <rect width="980" height="520" fill="#ffffff"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+    </marker>
+  </defs>
+
+  <!-- ===== Level-triggered ===== -->
+  <text x="20" y="32" font-size="17" font-weight="bold" fill="#222">Level-triggered: "interrupt while the line is high"</text>
+  <text x="20" y="100" font-size="13" fill="#444">line</text>
+  <!-- waveform: low, rises at 140, stays high until ack at 520, low -->
+  <polyline points="70,110 140,110 140,60 520,60 520,110 640,110" fill="none" stroke="#2e6db4" stroke-width="3"/>
+  <!-- the forgotten-ack variant -->
+  <polyline points="640,110 700,110 700,60 940,60" fill="none" stroke="#c0392b" stroke-width="3"/>
+  <!-- handler bar -->
+  <rect x="200" y="125" width="320" height="26" rx="4" fill="#eef4fb" stroke="#2e6db4"/>
+  <text x="360" y="143" font-size="13" text-anchor="middle" fill="#222">handler runs</text>
+  <rect x="740" y="125" width="70" height="26" rx="4" fill="#fdf0ee" stroke="#c0392b"/>
+  <text x="775" y="143" font-size="13" text-anchor="middle" fill="#222">handler</text>
+  <rect x="830" y="125" width="70" height="26" rx="4" fill="#fdf0ee" stroke="#c0392b"/>
+  <text x="865" y="143" font-size="13" text-anchor="middle" fill="#222">handler</text>
+  <text x="915" y="143" font-size="13" fill="#c0392b">...</text>
+  <!-- annotations -->
+  <text x="100" y="185" font-size="13" fill="#222">device has an event:</text>
+  <text x="100" y="202" font-size="13" fill="#222">it holds the line high</text>
+  <line x1="140" y1="170" x2="140" y2="115" stroke="#555" stroke-dasharray="3 3"/>
+  <text x="400" y="185" font-size="13" fill="#222">handler clears the cause</text>
+  <text x="400" y="202" font-size="13" fill="#222">in the device: line drops</text>
+  <line x1="520" y1="170" x2="520" y2="115" stroke="#555" stroke-dasharray="3 3"/>
+  <text x="660" y="185" font-size="13" fill="#c0392b">cause never cleared: line stays</text>
+  <text x="660" y="202" font-size="13" fill="#c0392b">high, interrupt fires again and again</text>
+
+  <line x1="20" y1="240" x2="960" y2="240" stroke="#ddd"/>
+
+  <!-- ===== Edge-triggered ===== -->
+  <text x="20" y="278" font-size="17" font-weight="bold" fill="#222">Edge-triggered: "interrupt when the line goes from low to high"</text>
+  <text x="20" y="346" font-size="13" fill="#444">line</text>
+  <!-- waveform: rises at 160 (event A); event B at 300 while still high -> no new edge; drops at 560 -->
+  <polyline points="70,356 160,356 160,306 560,306 560,356 940,356" fill="none" stroke="#2e6db4" stroke-width="3"/>
+  <circle cx="160" cy="331" r="9" fill="none" stroke="#2e8b57" stroke-width="2.5"/>
+  <text x="176" y="296" font-size="13" fill="#2e8b57">rising edge = one interrupt</text>
+  <!-- events -->
+  <line x1="160" y1="372" x2="160" y2="392" stroke="#555" marker-end="url(#a)" transform="rotate(180 160 382)"/>
+  <text x="120" y="412" font-size="13" fill="#222">event A</text>
+  <line x1="300" y1="372" x2="300" y2="392" stroke="#555" marker-end="url(#a)" transform="rotate(180 300 382)"/>
+  <text x="262" y="412" font-size="13" fill="#222">event B</text>
+  <text x="230" y="430" font-size="13" fill="#c0392b">line already high: no new edge,</text>
+  <text x="230" y="447" font-size="13" fill="#c0392b">no second interrupt</text>
+  <!-- handler -->
+  <rect x="400" y="372" width="160" height="26" rx="4" fill="#eef4fb" stroke="#2e6db4"/>
+  <text x="480" y="390" font-size="13" text-anchor="middle" fill="#222">handler runs once</text>
+  <rect x="600" y="300" width="350" height="110" rx="6" fill="#f4f9f1" stroke="#2e8b57"/>
+  <text x="614" y="324" font-size="13" font-weight="bold" fill="#2e8b57">Rule: drain everything pending</text>
+  <text x="614" y="346" font-size="13" fill="#222">One edge can stand for several events,</text>
+  <text x="614" y="366" font-size="13" fill="#222">so the handler loops: read the status,</text>
+  <text x="614" y="386" font-size="13" fill="#222">handle A, read again, handle B, until</text>
+  <text x="614" y="406" font-size="13" fill="#222">the status says nothing is left.</text>
+  <text x="20" y="490" font-size="13" fill="#555">Time runs left to right. Blue = the interrupt signal from the device to the interrupt controller.</text>
+</svg>

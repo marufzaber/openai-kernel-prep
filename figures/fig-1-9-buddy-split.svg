@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="500" viewBox="0 0 920 500" font-family="Helvetica, Arial, sans-serif" font-size="14">
+<rect width="920" height="500" fill="#fff"/>
+<text x="460.0" y="28" text-anchor="middle" font-size="17" font-weight="bold">Buddy allocator: a 16 KB request served from one free 64 KB block</text>
+<text x="20" y="80" font-weight="bold">Start</text>
+<text x="20" y="100" fill="#444">one free block</text>
+<rect x="250.0" y="60" width="608.0" height="48" fill="#e3f4e3" stroke="#555"/>
+<text x="554.0" y="89" text-anchor="middle">64 KB free</text>
+<text x="20" y="160" font-weight="bold">Step 1</text>
+<text x="20" y="180" fill="#444">split 64 into two 32 KB buddies</text>
+<rect x="250.0" y="140" width="304.0" height="48" fill="#eeeeee" stroke="#555"/>
+<text x="402.0" y="169" text-anchor="middle">32 KB (split again)</text>
+<rect x="554.0" y="140" width="304.0" height="48" fill="#e3f4e3" stroke="#555"/>
+<text x="706.0" y="169" text-anchor="middle">32 KB free</text>
+<text x="20" y="240" font-weight="bold">Steps 2–3</text>
+<text x="20" y="260" fill="#444">split 32 into two 16 KB buddies</text>
+<rect x="250.0" y="220" width="152.0" height="48" fill="#f9d9d6" stroke="#555"/>
+<text x="326.0" y="249" text-anchor="middle">16 KB: given out</text>
+<rect x="402.0" y="220" width="152.0" height="48" fill="#e3f4e3" stroke="#555"/>
+<text x="478.0" y="249" text-anchor="middle">16 KB free</text>
+<rect x="554.0" y="220" width="304.0" height="48" fill="#e3f4e3" stroke="#555"/>
+<text x="706.0" y="249" text-anchor="middle">32 KB free</text>
+<text x="20" y="350" font-weight="bold">Step 4 (free)</text>
+<text x="20" y="370" fill="#444">16+16 → 32, then 32+32 → 64</text>
+<rect x="250.0" y="330" width="608.0" height="48" fill="#e3f4e3" stroke="#555"/>
+<text x="554.0" y="359" text-anchor="middle">64 KB free again</text>
+<line x1="250.0" y1="268" x2="250.0" y2="278" stroke="#555"/>
+<text x="250.0" y="294" text-anchor="middle" font-family="monospace" font-size="13">0x10000</text>
+<line x1="402.0" y1="268" x2="402.0" y2="278" stroke="#555"/>
+<text x="402.0" y="294" text-anchor="middle" font-family="monospace" font-size="13">0x14000</text>
+<line x1="554.0" y1="268" x2="554.0" y2="278" stroke="#555"/>
+<text x="554.0" y="294" text-anchor="middle" font-family="monospace" font-size="13">0x18000</text>
+<line x1="858.0" y1="268" x2="858.0" y2="278" stroke="#555"/>
+<text x="858.0" y="294" text-anchor="middle" font-family="monospace" font-size="13">0x20000</text>
+<line x1="230" y1="112" x2="230" y2="136" stroke="#555" stroke-width="1.5" marker-end="url(#ar)"/>
+<line x1="230" y1="192" x2="230" y2="216" stroke="#555" stroke-width="1.5" marker-end="url(#ar)"/>
+<line x1="230" y1="304" x2="230" y2="326" stroke="#555" stroke-width="1.5" marker-end="url(#ar)"/>
+<defs><marker id="ar" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#555"/></marker></defs>
+<text x="20" y="412">Finding a buddy needs no search: a block of size 2^k starts at a multiple of 2^k, so its buddy differs in exactly one bit.</text>
+<text x="40" y="434" font-family="monospace" font-size="13">16 KB block at 0x10000: XOR 0x4000 (16 KB) = 0x14000, its buddy</text>
+<text x="40" y="454" font-family="monospace" font-size="13">32 KB block at 0x10000: XOR 0x8000 (32 KB) = 0x18000, its buddy</text>
+<text x="20" y="480" fill="#444">Merging stops at the first buddy that is still in use.</text>
+</svg>

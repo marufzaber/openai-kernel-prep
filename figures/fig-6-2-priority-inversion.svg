@@ -24,7 +24,7 @@
   <line x1="110" y1="160" x2="830" y2="160" stroke="#333"/>
   <g font-size="13" text-anchor="middle"><text x="110" y="177">0</text><text x="250" y="177">2</text><text x="320" y="177">3</text><text x="670" y="177">8</text><text x="740" y="177">9</text><text x="810" y="177">10</text></g>
   <text x="20" y="210" fill="#b03020">H is delayed by M's entire run: the delay is unbounded. (Mars Pathfinder, 1997.)</text>
-  <text x="20" y="243" font-size="16" font-weight="bold">With priority inheritance (rt_mutex): L runs at H's priority until it unlocks</text>
+  <text x="20" y="243" font-size="16" font-weight="bold">With priority inheritance: L runs at H's priority until it unlocks</text>
   <!-- panel 2 -->
   <g stroke-width="1.2">
     <rect x="110" y="330" width="140" height="26" fill="#c9dcf5" stroke="#3b6fb6"/>

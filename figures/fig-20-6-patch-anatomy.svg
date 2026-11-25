@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="600" viewBox="0 0 980 600" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="980" height="600" fill="#ffffff"/>
+  <text x="20" y="28" font-size="17" font-weight="bold">Anatomy of a patch email, and what git am keeps</text>
+
+  <!-- left: the email -->
+  <g font-family="DejaVu Sans Mono, Menlo, monospace" font-size="13">
+    <!-- headers -->
+    <rect x="20" y="45" width="470" height="52" fill="#e8f0fb" stroke="#2b5ea8"/>
+    <text x="30" y="66">From: Your Name &lt;you@example.com&gt;</text>
+    <text x="30" y="86">Subject: [PATCH v2 1/3] misc: foo: fix ...</text>
+    <!-- body -->
+    <rect x="20" y="97" width="470" height="110" fill="#eef7ee" stroke="#3a7d3a"/>
+    <text x="30" y="120">foo_read() formats the device name ...</text>
+    <text x="30" y="140">... leaks kernel stack contents.</text>
+    <text x="30" y="166">Use scnprintf(), which returns the</text>
+    <text x="30" y="186">number of bytes actually stored ...</text>
+    <!-- trailers -->
+    <rect x="20" y="207" width="470" height="100" fill="#fff6dc" stroke="#b37400"/>
+    <text x="30" y="230">Fixes: 0123456789ab ("misc: foo: add ...")</text>
+    <text x="30" y="250">Cc: stable@vger.kernel.org</text>
+    <text x="30" y="270">Reviewed-by: Jane Reviewer &lt;...&gt;</text>
+    <text x="30" y="290">Signed-off-by: Your Name &lt;you@...&gt;</text>
+    <!-- notes -->
+    <rect x="20" y="307" width="470" height="92" fill="#f3f3f3" stroke="#888" stroke-dasharray="5,3"/>
+    <text x="30" y="330" font-weight="bold">---</text>
+    <text x="30" y="350">v2: use simple_read_from_buffer() (Jane)</text>
+    <text x="30" y="370">v1: https://lore.kernel.org/r/...</text>
+    <text x="30" y="390"> drivers/misc/foo.c | 4 ++--</text>
+    <!-- diff -->
+    <rect x="20" y="399" width="470" height="110" fill="#fbeaea" stroke="#a83232"/>
+    <text x="30" y="422">diff --git a/drivers/misc/foo.c ...</text>
+    <text x="30" y="442">@@ -118,7 +118,7 @@ ...</text>
+    <text x="30" y="462">-  int n = snprintf(kbuf, ...);</text>
+    <text x="30" y="482">+  int n = scnprintf(kbuf, ...);</text>
+  </g>
+
+  <!-- right: annotations -->
+  <g font-size="14">
+    <line x1="490" y1="71" x2="520" y2="71" stroke="#2b5ea8"/>
+    <text x="528" y="62" font-weight="bold" fill="#2b5ea8">Subject = the commit title</text>
+    <text x="528" y="80">"v2" = second version; "1/3" = patch 1 of 3.</text>
+    <text x="528" y="97">git am strips the [PATCH ...] part.</text>
+
+    <line x1="490" y1="152" x2="520" y2="152" stroke="#3a7d3a"/>
+    <text x="528" y="138" font-weight="bold" fill="#3a7d3a">Body = the commit message: WHY</text>
+    <text x="528" y="156">The problem and its harm first, then the fix,</text>
+    <text x="528" y="173">in the imperative mood ("Use ...").</text>
+
+    <line x1="490" y1="257" x2="520" y2="257" stroke="#b37400"/>
+    <text x="528" y="240" font-weight="bold" fill="#b37400">Trailers: one "Key: value" per line</text>
+    <text x="528" y="258">Read by people and by tools (stable backports,</text>
+    <text x="528" y="275">bots). Signed-off-by is the legal sign-off.</text>
+
+    <line x1="490" y1="353" x2="520" y2="353" stroke="#888"/>
+    <text x="528" y="338" font-weight="bold" fill="#555">Below "---": notes for reviewers only</text>
+    <text x="528" y="356">Version changelog, links, file summary.</text>
+    <text x="528" y="373">git am DROPS this part; it never enters history.</text>
+
+    <line x1="490" y1="454" x2="520" y2="454" stroke="#a83232"/>
+    <text x="528" y="446" font-weight="bold" fill="#a83232">The diff: the code change itself</text>
+    <text x="528" y="464">Applied to the files by git am.</text>
+  </g>
+
+  <!-- bracket: what becomes the commit -->
+  <g font-size="14">
+    <rect x="20" y="530" width="18" height="14" fill="#eef7ee" stroke="#3a7d3a"/>
+    <text x="46" y="542">Subject + body + trailers + diff become one git commit. Everything else stays in the email archive.</text>
+    <text x="46" y="570" fill="#555">The maintainer runs git am on the email; your commit lands with your name, message and sign-off.</text>
+  </g>
+</svg>
